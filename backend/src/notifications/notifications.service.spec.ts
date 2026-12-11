@@ -78,7 +78,7 @@ describe('NotificationsService', () => {
     expect(result.unreadCount).toBe(0);
   });
 
-  it('scopes non-privileged roles to their own payments and skips invitations', async () => {
+  it('scopes non-privileged roles to their own payments and branch, and skips invitations', async () => {
     prisma.payment.findMany.mockResolvedValue([]);
     prisma.invitation.findMany.mockResolvedValue([]);
 
@@ -86,6 +86,7 @@ describe('NotificationsService', () => {
       organizationId: 'org-1',
       userId: 'u1',
       role: 'CASHIER',
+      branchId: 'branch-1',
     });
 
     expect(prisma.payment.findMany).toHaveBeenCalledWith(
@@ -93,6 +94,15 @@ describe('NotificationsService', () => {
         where: expect.objectContaining({
           organizationId: 'org-1',
           userId: 'u1',
+          OR: expect.arrayContaining([
+            {
+              user: {
+                userAssignments: {
+                  some: { organizationId: 'org-1', branchId: 'branch-1' },
+                },
+              },
+            },
+          ]),
         }),
       }),
     );
@@ -111,6 +121,60 @@ describe('NotificationsService', () => {
 
     const where = prisma.payment.findMany.mock.calls[0][0].where;
     expect(where.userId).toBeUndefined();
+  });
+
+  it('scopes manager payments and invitations to the assigned branch', async () => {
+    prisma.payment.findMany.mockResolvedValue([]);
+    prisma.invitation.findMany.mockResolvedValue([]);
+
+    await service.getFeed({
+      organizationId: 'org-1',
+      userId: 'u1',
+      role: 'MANAGER',
+      branchId: 'branch-1',
+    });
+
+    expect(prisma.payment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: [
+            {
+              user: {
+                userAssignments: {
+                  some: { organizationId: 'org-1', branchId: 'branch-1' },
+                },
+              },
+            },
+            {
+              verificationLogs: {
+                some: {
+                  organizationId: 'org-1',
+                  matchedBranchId: 'branch-1',
+                },
+              },
+            },
+          ],
+        }),
+      }),
+    );
+    expect(prisma.invitation.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          organizationId: 'org-1',
+          branchId: 'branch-1',
+        }),
+      }),
+    );
+  });
+
+  it('rejects a manager without an assigned branch', async () => {
+    await expect(
+      service.getFeed({
+        organizationId: 'org-1',
+        userId: 'u1',
+        role: 'MANAGER',
+      }),
+    ).rejects.toThrow(/assigned to your branch/);
   });
 
   it('updates the read watermark on markAllRead', async () => {

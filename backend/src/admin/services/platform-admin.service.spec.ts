@@ -16,9 +16,11 @@ function build(existing: Record<string, unknown> | null = null) {
           updatedAt: new Date(),
         }),
       ),
-      update: jest.fn().mockImplementation(({ data }) =>
-        Promise.resolve({ ...existing, ...data }),
-      ),
+      update: jest
+        .fn()
+        .mockImplementation(({ data }) =>
+          Promise.resolve({ ...existing, ...data }),
+        ),
     },
   };
   return { service: new PlatformAdminService(prisma as never), prisma };
@@ -163,5 +165,59 @@ describe('PlatformAdminService subscription plan durations', () => {
       isLifetime: true,
     });
     expect(await validate(dto)).toEqual([]);
+  });
+});
+
+describe('PlatformAdminService — session revocation', () => {
+  let prisma: {
+    organization: { findUnique: jest.Mock; update: jest.Mock };
+    user: { findUnique: jest.Mock; update: jest.Mock };
+    userBusinessAssignment: { findMany: jest.Mock };
+    refreshToken: { deleteMany: jest.Mock };
+  };
+  let service: PlatformAdminService;
+
+  beforeEach(() => {
+    prisma = {
+      organization: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ id: 'org-1', status: 'active' }),
+        update: jest
+          .fn()
+          .mockImplementation(({ data }) =>
+            Promise.resolve({ id: 'org-1', ...data }),
+          ),
+      },
+      user: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ id: 'user-1', status: 'active' }),
+        update: jest.fn().mockResolvedValue({ id: 'user-1' }),
+      },
+      userBusinessAssignment: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([{ userId: 'user-1' }, { userId: 'user-2' }]),
+      },
+      refreshToken: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    };
+    service = new PlatformAdminService(prisma as never);
+  });
+
+  it('revokes sessions for every user when an organization is suspended', async () => {
+    await service.updateOrganization('org-1', { status: 'suspended' });
+
+    expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({
+      where: { userId: { in: ['user-1', 'user-2'] } },
+    });
+  });
+
+  it('revokes sessions when a platform role is removed', async () => {
+    await service.updateUser('user-1', { isPlatformAdmin: false });
+
+    expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({
+      where: { userId: 'user-1' },
+    });
   });
 });

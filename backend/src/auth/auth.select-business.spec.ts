@@ -36,6 +36,7 @@ function makeAssignment(organizationId: string, role: Role = Role.OWNER) {
     organization: {
       id: organizationId,
       name: organizationId,
+      status: 'active',
       type: 'restaurant',
       phone: '',
       email: null,
@@ -217,6 +218,48 @@ describe('AuthService — secure business selection', () => {
     );
   });
 
+  it('refuses to issue a switching challenge for a suspended user', async () => {
+    prisma.user.findUnique.mockImplementationOnce(() =>
+      Promise.resolve({
+        ...makeUser([
+          makeAssignment('org-1'),
+          makeAssignment('org-2', Role.MANAGER),
+        ]),
+        status: 'suspended',
+      }),
+    );
+
+    await expect(
+      service.issueBusinessSelectionChallenge('user-1'),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(
+      jwtService.generateBusinessSelectionChallenge,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('refuses to mint tokens for a suspended user', async () => {
+    prisma.user.findUnique.mockResolvedValueOnce({
+      ...makeUser([makeAssignment('org-1')]),
+      status: 'suspended',
+    });
+
+    await expect(
+      service.selectBusiness('selection-token', 'org-1'),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(jwtService.generateTokens).not.toHaveBeenCalled();
+  });
+
+  it('refuses to mint tokens for a suspended organization', async () => {
+    const assignment = makeAssignment('org-1');
+    assignment.organization.status = 'suspended';
+    prisma.user.findUnique.mockResolvedValueOnce(makeUser([assignment]));
+
+    await expect(
+      service.selectBusiness('selection-token', 'org-1'),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(jwtService.generateTokens).not.toHaveBeenCalled();
+  });
+
   it('rejects business selection without a challenge', async () => {
     jwtService.consumeBusinessSelectionChallenge.mockRejectedValueOnce(
       new UnauthorizedException(),
@@ -235,6 +278,100 @@ describe('AuthService — secure business selection', () => {
 
     await expect(
       service.selectBusiness('selection-token', 'org-2'),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(jwtService.generateTokens).not.toHaveBeenCalled();
+  });
+
+  // ── Multi-organization suspension matrix ──────────────────────────────────
+
+  it('selects a healthy organization even when another membership is suspended', async () => {
+    const suspended = makeAssignment('org-2', Role.MANAGER);
+    suspended.organization.status = 'suspended';
+    prisma.user.findUnique.mockResolvedValueOnce(
+      makeUser([makeAssignment('org-1'), suspended]),
+    );
+
+    const result = await service.selectBusiness('selection-token', 'org-1');
+
+    expect(result.requiresBusinessSelection).toBe(false);
+    expect(jwtService.generateTokens).toHaveBeenCalledWith(
+      'user-1',
+      'org-1',
+      Role.OWNER,
+      undefined,
+      undefined,
+      undefined,
+      expect.any(Number),
+    );
+  });
+
+  it('rejects selecting the suspended organization itself', async () => {
+    const suspended = makeAssignment('org-2', Role.MANAGER);
+    suspended.organization.status = 'suspended';
+    prisma.user.findUnique.mockResolvedValueOnce(
+      makeUser([makeAssignment('org-1'), suspended]),
+    );
+
+    await expect(
+      service.selectBusiness('selection-token', 'org-2'),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(jwtService.generateTokens).not.toHaveBeenCalled();
+  });
+
+  it('login mints tokens for the sole healthy org when the other is suspended', async () => {
+    const suspended = makeAssignment('org-2', Role.MANAGER);
+    suspended.organization.status = 'suspended';
+    prisma.user.findFirst.mockResolvedValueOnce(
+      makeUser([makeAssignment('org-1'), suspended]),
+    );
+
+    const result = await service.login('owner@example.com', 'pw');
+
+    expect(result.requiresBusinessSelection).toBe(false);
+    expect(jwtService.generateTokens).toHaveBeenCalledWith(
+      'user-1',
+      'org-1',
+      Role.OWNER,
+      undefined,
+      undefined,
+      undefined,
+      expect.any(Number),
+    );
+    expect(
+      jwtService.generateBusinessSelectionChallenge,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('login challenge lists only active organizations', async () => {
+    const suspended = makeAssignment('org-3', Role.CASHIER);
+    suspended.organization.status = 'suspended';
+    prisma.user.findFirst.mockResolvedValueOnce(
+      makeUser([
+        makeAssignment('org-1'),
+        makeAssignment('org-2', Role.MANAGER),
+        suspended,
+      ]),
+    );
+
+    const result = await service.login('owner@example.com', 'pw');
+
+    expect(result.requiresBusinessSelection).toBe(true);
+    if (!('businesses' in result)) {
+      throw new Error('Expected businesses in selection response');
+    }
+    expect(result.businesses.map((b: any) => b.organizationId)).toEqual([
+      'org-1',
+      'org-2',
+    ]);
+  });
+
+  it('inactive selected assignment cannot mint a session via selection', async () => {
+    const assignment = makeAssignment('org-1');
+    (assignment as any).status = 'inactive';
+    prisma.user.findUnique.mockResolvedValueOnce(makeUser([assignment]));
+
+    await expect(
+      service.selectBusiness('selection-token', 'org-1'),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(jwtService.generateTokens).not.toHaveBeenCalled();
   });

@@ -4,6 +4,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Reflector } from '@nestjs/core';
 import { ExecutionContext } from '@nestjs/common';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
+import { PrismaService } from './prisma/prisma.service';
 import {
   configureTrustProxy,
   resolveAllowedOrigins,
@@ -76,6 +77,7 @@ describe('JwtAuthGuard configuration', () => {
           provide: Reflector,
           useValue: { getAllAndOverride: jest.fn(() => false) },
         },
+        { provide: PrismaService, useValue: {} },
       ],
     }).compile();
 
@@ -88,6 +90,6 @@ describe('JwtAuthGuard configuration', () => {
       }),
     } as unknown as ExecutionContext;
 
-    expect(() => guard.canActivate(ctx)).toThrow();
+    await expect(guard.canActivate(ctx)).rejects.toThrow();
   });
 });

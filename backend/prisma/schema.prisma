@@ -181,10 +181,14 @@ model RefreshToken {
   deviceInfo     String?
   ipAddress      String?
   createdAt      DateTime @default(now())
+  // Bumped on every rotation; session-cap pruning evicts by least-recently
+  // used so an actively refreshed session is not dropped for its age.
+  lastUsedAt     DateTime @default(now())
   organizationId String
   role           String
   user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@index([userId])
   @@map("refresh_tokens")
 }
 
@@ -253,6 +257,7 @@ model VerificationLog {
   payment                 Payment?         @relation(fields: [paymentId], references: [id])
   user                    User?            @relation(fields: [userId], references: [id])
 
+  @@index([organizationId, createdAt])
   @@map("verification_logs")
 }
 
@@ -271,6 +276,7 @@ model Subscription {
   organization      Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   usage             SubscriptionUsage[]
 
+  @@index([organizationId])
   @@map("subscriptions")
 }
 
@@ -363,6 +369,7 @@ model ActivityLog {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   user           User?        @relation(fields: [userId], references: [id])
 
+  @@index([organizationId, createdAt])
   @@map("activity_logs")
 }
 

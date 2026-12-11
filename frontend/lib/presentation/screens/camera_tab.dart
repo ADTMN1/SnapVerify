@@ -110,10 +110,11 @@ class _CameraTabState extends ConsumerState<CameraTab> {
         _initialized = true;
         _initError = null;
       });
-    } catch (e, stackTrace) {
-      debugPrint('[CameraTab] Camera initialization error: $e');
-      debugPrint('[CameraTab] Stack trace: $stackTrace');
-      if (mounted) setState(() => _initError = 'Camera error: $e');
+    } catch (_) {
+      debugPrint('[CameraTab] Camera initialization error');
+      if (mounted) {
+        setState(() => _initError = 'Unable to start the camera. Please try again.');
+      }
     } finally {
       _checkingPermission = false;
     }
@@ -195,10 +196,11 @@ class _CameraTabState extends ConsumerState<CameraTab> {
       } else {
         _showInvalidReceiptDialog();
       }
-    } catch (e, stackTrace) {
-      debugPrint('[CameraTab] Error capturing/processing image: $e');
-      debugPrint('[CameraTab] Stack trace: $stackTrace');
-      ToastService.showError('Error: $e');
+    } catch (_) {
+      debugPrint('[CameraTab] Error capturing/processing image');
+      ToastService.showError(
+        'Unable to process the image. Please try again.',
+      );
     } finally {
       sw.stop();
       if (mounted) setState(() => _processing = false);

@@ -1,13 +1,26 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
+import { Role } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  assignedBranchScope,
+  branchActivityFilter,
+} from '../auth/branch-scope';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/**
+ * Maximum report window. Aggregation runs over the matched payment rows, so
+ * an unbounded range would load an organization's entire history into memory
+ * (see audit H1). 92 days covers a full quarter while keeping the working
+ * set bounded; callers can page through time with consecutive ranges.
+ */
+export const MAX_REPORT_RANGE_DAYS = 92;
 
 interface ReportQuery {
   organizationId: string;
   userId?: string;
   role?: string;
+  branchId?: string | null;
   from?: string;
   to?: string;
 }
@@ -49,12 +62,23 @@ export class ReportsService {
       query.to,
     );
 
+    const scopedBranchId = assignedBranchScope({
+      role: query.role,
+      branchId: query.branchId,
+    });
     const where: any = {
       organizationId: query.organizationId,
       createdAt: { gte: from, lt: to },
+      ...(scopedBranchId
+        ? branchActivityFilter(scopedBranchId, query.organizationId)
+        : {}),
     };
     // Role scoping: cashiers/waiters see only their own verifications.
-    if (query.role !== 'OWNER' && query.role !== 'MANAGER' && query.userId) {
+    if (
+      query.role !== Role.OWNER &&
+      query.role !== Role.MANAGER &&
+      query.userId
+    ) {
       where.userId = query.userId;
     }
 
@@ -88,6 +112,12 @@ export class ReportsService {
     const start = fromStr ? this.parseDate(fromStr, 'from') : end;
     if (start.getTime() > end.getTime()) {
       throw new BadRequestException('"from" must be on or before "to".');
+    }
+    if (end.getTime() - start.getTime() > MAX_REPORT_RANGE_DAYS * DAY_MS) {
+      throw new BadRequestException(
+        `Report range must not exceed ${MAX_REPORT_RANGE_DAYS} days. ` +
+          'Request a shorter range (for example one quarter at a time).',
+      );
     }
     return {
       from: start,

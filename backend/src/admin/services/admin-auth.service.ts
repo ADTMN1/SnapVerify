@@ -190,7 +190,7 @@ export class AdminAuthService {
       data: { passwordHash: newPasswordHash },
     });
 
-    await this.adminJwtService.revokeAllTokens(adminId);
+    await this.prisma.refreshToken.deleteMany({ where: { userId: adminId } });
 
     // Log this action
     await this.prisma.activityLog.create({
@@ -297,7 +297,7 @@ export class AdminAuthService {
    * Logout all sessions (revoke all tokens).
    */
   async logoutAll(adminId: string, ipAddress?: string) {
-    await this.adminJwtService.revokeAllTokens(adminId);
+    await this.prisma.refreshToken.deleteMany({ where: { userId: adminId } });
 
     const org = await this.prisma.userBusinessAssignment.findFirst({
       where: { userId: adminId },
@@ -399,7 +399,7 @@ export class AdminAuthService {
     });
 
     // Invalidate all existing admin refresh tokens for this user
-    await this.adminJwtService.revokeAllTokens(user.id);
+    await this.prisma.refreshToken.deleteMany({ where: { userId: user.id } });
 
     // Log this action
     const primaryOrgId = user.userAssignments[0]?.organizationId;

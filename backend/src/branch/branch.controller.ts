@@ -32,16 +32,22 @@ export class BranchController {
   }
 
   @Get()
-  findAll(@Request() req: { user: JwtPayload; branchFilter?: string }) {
+  findAll(@Request() req: { user: JwtPayload }) {
     return this.branchService.findAll(
       req.user.organizationId,
-      req.branchFilter,
+      req.user.role,
+      req.user.branchId,
     );
   }
 
   @Get(':id')
   findOne(@Request() req: { user: JwtPayload }, @Param('id') id: string) {
-    return this.branchService.findOne(id, req.user.organizationId);
+    return this.branchService.findOne(
+      id,
+      req.user.organizationId,
+      req.user.role,
+      req.user.branchId,
+    );
   }
 
   @Patch(':id')

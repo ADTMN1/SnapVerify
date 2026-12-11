@@ -53,6 +53,23 @@ export class AdminJwtAuthGuard implements CanActivate {
       throw new UnauthorizedException('Invalid or expired access token');
     }
 
+    if (!payload.sid) {
+      throw new UnauthorizedException('Invalid or expired access token');
+    }
+
+    const session = await this.prisma.refreshToken.findUnique({
+      where: { id: payload.sid },
+      select: { organizationId: true, expiresAt: true },
+    });
+
+    if (
+      !session ||
+      session.organizationId !== 'admin' ||
+      session.expiresAt < new Date()
+    ) {
+      throw new UnauthorizedException('Invalid or expired access token');
+    }
+
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
       select: {

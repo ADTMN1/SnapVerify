@@ -25,3 +25,8 @@ node_modules/
 
 # Logs
 *.log
+
+# Database backups (production data — never commit, store encrypted off-repo)
+*.dump
+*.backup
+backups/

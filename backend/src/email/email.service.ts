@@ -8,6 +8,7 @@ export class EmailService {
   private transporter: nodemailer.Transporter | null = null;
   private brevoApiKey: string | null = null;
   private from: string;
+  private readonly brevoTimeoutMs: number;
 
   constructor(private configService: ConfigService) {
     this.from =
@@ -15,6 +16,14 @@ export class EmailService {
       'SnapVerify <no-reply@snapverify.app>';
 
     this.brevoApiKey = this.configService.get<string>('BREVO_API_KEY') || null;
+
+    const configuredTimeout = Number(
+      this.configService.get<string>('BREVO_TIMEOUT_MS') ?? 10_000,
+    );
+    this.brevoTimeoutMs =
+      Number.isFinite(configuredTimeout) && configuredTimeout > 0
+        ? configuredTimeout
+        : 10_000;
 
     const host = this.configService.get<string>('SMTP_HOST');
     const port = Number(this.configService.get<string>('SMTP_PORT') ?? 587);
@@ -39,6 +48,9 @@ export class EmailService {
       port,
       secure: port === 465,
       auth: user && pass ? { user, pass } : undefined,
+      connectionTimeout: 10_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 10_000,
     });
   }
 
@@ -52,21 +64,33 @@ export class EmailService {
     const senderName = fromMatch?.[1]?.trim() || 'SnapVerify';
     const senderEmail = fromMatch?.[2] ?? this.from;
 
-    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
-      method: 'POST',
-      headers: {
-        'api-key': this.brevoApiKey!,
-        'content-type': 'application/json',
-        accept: 'application/json',
-      },
-      body: JSON.stringify({
-        sender: { name: senderName, email: senderEmail },
-        to: [{ email: to }],
-        subject,
-        textContent: text,
-        ...(html ? { htmlContent: html } : {}),
-      }),
-    });
+    // Bound the provider call: without a timeout a hung Brevo connection
+    // would hold the OTP single-flight lock (and the HTTP request) open
+    // indefinitely. The timer is always cleared so a fast response never
+    // aborts after the fact.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.brevoTimeoutMs);
+    let response: Response;
+    try {
+      response = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'api-key': this.brevoApiKey!,
+          'content-type': 'application/json',
+          accept: 'application/json',
+        },
+        body: JSON.stringify({
+          sender: { name: senderName, email: senderEmail },
+          to: [{ email: to }],
+          subject,
+          textContent: text,
+          ...(html ? { htmlContent: html } : {}),
+        }),
+      });
+    } finally {
+      clearTimeout(timer);
+    }
 
     if (!response.ok) {
       const body = await response.text();

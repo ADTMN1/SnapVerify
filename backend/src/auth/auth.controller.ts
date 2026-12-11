@@ -17,6 +17,7 @@ import { AuthService } from './auth.service';
 import { JwtService } from './jwt.service';
 import { JwtAuthGuard, JwtPayload } from './guards/jwt-auth.guard';
 import { RolesGuard } from './guards/roles.guard';
+import { BranchGuard } from './guards/branch.guard';
 import { Roles } from './decorators/roles.decorator';
 import { Public } from './decorators/public.decorator';
 import { Role } from '@prisma/client';
@@ -204,7 +205,7 @@ export class AuthController {
   // ── Staff management ────────────────────────────────────────────────────────
 
   @Post('staff')
-  @UseGuards(JwtAuthGuard, RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, BranchGuard)
   @Roles(Role.OWNER, Role.MANAGER)
   @HttpCode(HttpStatus.CREATED)
   async addStaff(
@@ -217,47 +218,68 @@ export class AuthController {
       dto.username,
       dto.role,
       dto.branchId,
+      req.user.role,
+      req.user.branchId,
     );
   }
 
   // ── QR invitation lifecycle (owner/manager) ────────────────────────────────
 
   @Get('invitations')
-  @UseGuards(JwtAuthGuard, RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, BranchGuard)
   @Roles(Role.OWNER, Role.MANAGER)
   @HttpCode(HttpStatus.OK)
   async listInvitations(@Request() req: { user: JwtPayload }) {
-    return this.authService.listInvitations(req.user.organizationId);
+    return this.authService.listInvitations(
+      req.user.organizationId,
+      req.user.role,
+      req.user.branchId,
+    );
   }
 
   @Post('invitations/:id/revoke')
-  @UseGuards(JwtAuthGuard, RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, BranchGuard)
   @Roles(Role.OWNER, Role.MANAGER)
   @HttpCode(HttpStatus.OK)
   async revokeInvitation(
     @Request() req: { user: JwtPayload },
     @Param('id') id: string,
   ) {
-    return this.authService.revokeInvitation(id, req.user.organizationId);
+    return this.authService.revokeInvitation(
+      id,
+      req.user.organizationId,
+      req.user.role,
+      req.user.branchId,
+    );
   }
 
   @Post('invitations/:id/regenerate')
-  @UseGuards(JwtAuthGuard, RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, BranchGuard)
   @Roles(Role.OWNER, Role.MANAGER)
   @HttpCode(HttpStatus.OK)
   async regenerateInvitation(
     @Request() req: { user: JwtPayload },
     @Param('id') id: string,
   ) {
-    return this.authService.regenerateInvitation(id, req.user.organizationId);
+    return this.authService.regenerateInvitation(
+      id,
+      req.user.organizationId,
+      req.user.role,
+      req.user.branchId,
+    );
   }
 
   @Get('staff')
-  @UseGuards(JwtAuthGuard, RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, BranchGuard)
   @Roles(Role.OWNER, Role.MANAGER)
   @HttpCode(HttpStatus.OK)
-  async getStaff(@Request() req: { user: JwtPayload; branchFilter?: string }) {
-    return this.authService.getStaff(req.user.organizationId, req.branchFilter);
+  async getStaff(@Request() req: { user: JwtPayload }) {
+    return this.authService.getStaff(
+      req.user.organizationId,
+      undefined,
+      req.user.role,
+      req.user.branchId,
+    );
   }
 
   @Delete('staff/:id')
@@ -272,7 +294,7 @@ export class AuthController {
   }
 
   @Put('staff/:id')
-  @UseGuards(JwtAuthGuard, RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, BranchGuard)
   @Roles(Role.OWNER, Role.MANAGER)
   @HttpCode(HttpStatus.OK)
   async updateStaff(
@@ -287,19 +309,25 @@ export class AuthController {
       dto.role,
       req.user.role,
       dto.branchId ?? undefined,
+      req.user.branchId,
     );
   }
 
   // JWT-authenticated invitation lookup — for owners/staff to view invitations
   // for a given phone. Pre-login staff MUST use POST /check-invitation instead.
   @Get('invitations/:phone')
-  @UseGuards(JwtAuthGuard, RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, BranchGuard)
   @Roles(Role.OWNER, Role.MANAGER)
   @HttpCode(HttpStatus.OK)
   async getInvitations(
     @Param('phone') phone: string,
     @Request() req: { user: JwtPayload },
   ) {
-    return this.authService.getInvitation(phone, req.user.organizationId);
+    return this.authService.getInvitation(
+      phone,
+      req.user.organizationId,
+      req.user.role,
+      req.user.branchId,
+    );
   }
 }

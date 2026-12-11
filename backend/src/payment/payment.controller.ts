@@ -15,7 +15,7 @@ import { Throttle } from '@nestjs/throttler';
 import { Role } from '@prisma/client';
 import { PaymentService } from './payment.service';
 import { VerifyReferenceDto } from './dto/verify-reference.dto';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { JwtAuthGuard, JwtPayload } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { SubscriptionGuard } from '../auth/guards/subscription.guard';
@@ -50,7 +50,10 @@ export class PaymentController {
     default: { ttl: throttling.ttlMs, limit: throttling.paymentVerifyLimit },
   })
   @Roles(Role.OWNER, Role.MANAGER, Role.CASHIER, Role.WAITER)
-  async verifyByReference(@Body() dto: VerifyReferenceDto, @Req() req: any) {
+  async verifyByReference(
+    @Body() dto: VerifyReferenceDto,
+    @Req() req: { user: JwtPayload },
+  ) {
     const { sub: userId, organizationId, role, branchId } = req.user;
     // A missing branch ID for non-OWNER staff is never treated as
     // unrestricted access to every receiving account in the organization.
@@ -68,6 +71,7 @@ export class PaymentController {
       dto.provider,
       dto.suffix,
       userBranchId,
+      role,
     );
   }
 
@@ -93,9 +97,7 @@ export class PaymentController {
           file.mimetype === 'application/pdf';
         if (!allowed) {
           cb(
-            new BadRequestException(
-              'Please upload an image or PDF receipt.',
-            ),
+            new BadRequestException('Please upload an image or PDF receipt.'),
             false,
           );
           return;
@@ -107,7 +109,7 @@ export class PaymentController {
   async verifyByImage(
     @UploadedFile() file: Express.Multer.File,
     @Body('receiptText') receiptText: string,
-    @Req() req: any,
+    @Req() req: { user: JwtPayload },
   ) {
     if (!file)
       throw new BadRequestException('Please select an image file to upload.');
@@ -127,6 +129,7 @@ export class PaymentController {
       userId,
       receiptText,
       userBranchId,
+      role,
     );
   }
 
@@ -136,12 +139,13 @@ export class PaymentController {
    */
   @Get('history')
   @Roles(Role.OWNER, Role.MANAGER, Role.CASHIER, Role.WAITER)
-  async getHistory(@Req() req: any) {
-    const { sub: userId, organizationId, role } = req.user;
+  async getHistory(@Req() req: { user: JwtPayload }) {
+    const { sub: userId, organizationId, role, branchId } = req.user;
     return this.paymentService.getVerificationHistory(
       organizationId,
       userId,
       role,
+      role === Role.OWNER ? undefined : branchId,
     );
   }
 }

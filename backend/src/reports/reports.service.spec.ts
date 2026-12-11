@@ -65,12 +65,13 @@ describe('ReportsService', () => {
     expect(result.recent).toHaveLength(3);
   });
 
-  it('scopes cashiers/waiters to their own userId', async () => {
+  it('scopes cashiers/waiters to their own userId and branch', async () => {
     findMany.mockResolvedValue([]);
     await service.getSummary({
       organizationId: 'org-1',
       userId: 'u1',
       role: 'CASHIER',
+      branchId: 'branch-1',
       from: '2026-01-01',
       to: '2026-01-31',
     });
@@ -79,6 +80,15 @@ describe('ReportsService', () => {
         where: expect.objectContaining({
           organizationId: 'org-1',
           userId: 'u1',
+          OR: expect.arrayContaining([
+            {
+              user: {
+                userAssignments: {
+                  some: { organizationId: 'org-1', branchId: 'branch-1' },
+                },
+              },
+            },
+          ]),
         }),
       }),
     );
@@ -90,11 +100,60 @@ describe('ReportsService', () => {
       organizationId: 'org-1',
       userId: 'u1',
       role: 'MANAGER',
+      branchId: 'branch-1',
       from: '2026-01-01',
       to: '2026-01-31',
     });
     const where = findMany.mock.calls[0][0].where;
     expect(where.userId).toBeUndefined();
+  });
+
+  it('scopes managers to their assigned branch', async () => {
+    findMany.mockResolvedValue([]);
+    await service.getSummary({
+      organizationId: 'org-1',
+      userId: 'u1',
+      role: 'MANAGER',
+      branchId: 'branch-1',
+      from: '2026-01-01',
+      to: '2026-01-31',
+    });
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: [
+            {
+              user: {
+                userAssignments: {
+                  some: { organizationId: 'org-1', branchId: 'branch-1' },
+                },
+              },
+            },
+            {
+              verificationLogs: {
+                some: {
+                  organizationId: 'org-1',
+                  matchedBranchId: 'branch-1',
+                },
+              },
+            },
+          ],
+        }),
+      }),
+    );
+  });
+
+  it('rejects a manager without an assigned branch', async () => {
+    await expect(
+      service.getSummary({
+        organizationId: 'org-1',
+        userId: 'u1',
+        role: 'MANAGER',
+        from: '2026-01-01',
+        to: '2026-01-31',
+      }),
+    ).rejects.toThrow(/assigned to your branch/);
   });
 
   it('rejects invalid dates', async () => {
@@ -115,6 +174,51 @@ describe('ReportsService', () => {
         to: '2026-01-01',
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects report ranges exceeding 92 days before querying', async () => {
+    findMany.mockClear();
+    // 2026-01-01 → 2026-04-04 is a 93-day span.
+    await expect(
+      service.getSummary({
+        organizationId: 'org-1',
+        from: '2026-01-01',
+        to: '2026-04-04',
+      }),
+    ).rejects.toThrow(/92 days/);
+    expect(findMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a one-year range', async () => {
+    await expect(
+      service.getSummary({
+        organizationId: 'org-1',
+        from: '2025-01-01',
+        to: '2025-12-31',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('allows the maximum 92-day span (boundary)', async () => {
+    findMany.mockResolvedValue([]);
+    // 2026-01-01 → 2026-04-03 is exactly a 92-day span.
+    const result = await service.getSummary({
+      organizationId: 'org-1',
+      from: '2026-01-01',
+      to: '2026-04-03',
+    });
+    expect(result.range).toEqual({ from: '2026-01-01', to: '2026-04-03' });
+    expect(findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows a 91-day span', async () => {
+    findMany.mockResolvedValue([]);
+    const result = await service.getSummary({
+      organizationId: 'org-1',
+      from: '2026-01-01',
+      to: '2026-04-02',
+    });
+    expect(result.range).toEqual({ from: '2026-01-01', to: '2026-04-02' });
   });
 
   it('returns zeros for an empty range', async () => {

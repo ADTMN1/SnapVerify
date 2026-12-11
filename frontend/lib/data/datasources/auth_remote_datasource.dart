@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
 import 'dart:convert';
-import 'dart:developer' as dev;
 import 'package:http/http.dart' as http;
 import '../../core/constants/app_constants.dart';
 
@@ -738,10 +737,10 @@ class AuthRemoteDatasource {
         message = 'HTTP ${response.statusCode}';
       }
     } catch (_) {
-      message = 'HTTP ${response.statusCode}: ${response.body}';
+      message = 'HTTP ${response.statusCode}';
     }
 
-    debugPrint('[AuthDS] $method error: $message');
+    debugPrint('[AuthDS] $method error: HTTP ${response.statusCode}');
     throw ApiException(message, statusCode: response.statusCode);
   }
 }

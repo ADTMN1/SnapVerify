@@ -1,6 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { PaymentStatus, Role } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  assignedBranchScope,
+  branchActivityFilter,
+} from '../auth/branch-scope';
 
 export type NotificationType =
   | 'payment_verified'
@@ -24,6 +28,7 @@ interface GetFeedParams {
   organizationId: string;
   userId: string;
   role: string;
+  branchId?: string | null;
 }
 
 /**
@@ -39,7 +44,8 @@ interface GetFeedParams {
 export class NotificationsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async getFeed({ organizationId, userId, role }: GetFeedParams) {
+  async getFeed({ organizationId, userId, role, branchId }: GetFeedParams) {
+    const scopedBranchId = assignedBranchScope({ role, branchId });
     const isPrivileged = role === Role.OWNER || role === Role.MANAGER;
 
     const [payments, invitations, user] = await Promise.all([
@@ -48,15 +54,39 @@ export class NotificationsService {
           organizationId,
           // Cashiers/waiters only see their own verification activity.
           ...(isPrivileged ? {} : { userId }),
+          ...(scopedBranchId
+            ? branchActivityFilter(scopedBranchId, organizationId)
+            : {}),
         },
         orderBy: { createdAt: 'desc' },
         take: 20,
+        // Feed items need only these fields — avoid shipping full rows.
+        select: {
+          id: true,
+          status: true,
+          amount: true,
+          currency: true,
+          transactionId: true,
+          senderName: true,
+          createdAt: true,
+        },
       }),
       isPrivileged
         ? this.prisma.invitation.findMany({
-            where: { organizationId },
+            where: {
+              organizationId,
+              ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+            },
             orderBy: { createdAt: 'desc' },
             take: 10,
+            select: {
+              id: true,
+              status: true,
+              fullName: true,
+              username: true,
+              role: true,
+              createdAt: true,
+            },
           })
         : Promise.resolve([]),
       this.prisma.user.findUnique({

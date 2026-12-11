@@ -57,6 +57,7 @@ describe('PaymentController — branch isolation', () => {
       undefined,
       undefined,
       undefined,
+      Role.OWNER,
     );
   });
 
@@ -78,6 +79,49 @@ describe('PaymentController — branch isolation', () => {
       undefined,
       undefined,
       'branch-1',
+      Role.MANAGER,
+    );
+  });
+
+  it('passes the server-side branch from the token into verification history', async () => {
+    mockService.getVerificationHistory.mockResolvedValue([]);
+    const req = {
+      user: {
+        sub: 'user-1',
+        organizationId: 'org-1',
+        role: Role.MANAGER,
+        branchId: 'branch-1',
+      },
+    };
+
+    await controller.getHistory(req as any);
+
+    expect(mockService.getVerificationHistory).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      Role.MANAGER,
+      'branch-1',
+    );
+  });
+
+  it('does not pass a branch filter into verification history for owners', async () => {
+    mockService.getVerificationHistory.mockResolvedValue([]);
+    const req = {
+      user: {
+        sub: 'user-1',
+        organizationId: 'org-1',
+        role: Role.OWNER,
+        branchId: 'branch-1',
+      },
+    };
+
+    await controller.getHistory(req as any);
+
+    expect(mockService.getVerificationHistory).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      Role.OWNER,
+      undefined,
     );
   });
 });

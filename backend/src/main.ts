@@ -4,6 +4,9 @@ import { AppModule } from './app.module';
 import { ValidationPipe } from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import helmet from 'helmet';
+import compression from 'compression';
+import { TransientDbExceptionFilter } from './auth/transient-db-exception.filter';
+import { requestLoggingMiddleware } from './http/request-logging.middleware';
 import { lookup } from 'dns/promises';
 import { isIP } from 'net';
 
@@ -112,10 +115,17 @@ async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   configureTrustProxy(app);
   app.use(helmet());
+  // Gzip JSON responses (history/reports payloads shrink ~60-80%). The
+  // default 1 KB threshold keeps tiny responses uncompressed.
+  app.use(compression());
+  // Structured request logging + correlation IDs (no bodies/queries/secrets
+  // are ever logged — see request-logging.middleware.ts).
+  app.use(requestLoggingMiddleware);
 
   app.enableCors(resolveCorsConfig());
 
   app.useGlobalPipes(new ValidationPipe({ whitelist: true }));
+  app.useGlobalFilters(new TransientDbExceptionFilter());
   await app.listen(process.env.PORT ?? 3000, '0.0.0.0');
 }
 

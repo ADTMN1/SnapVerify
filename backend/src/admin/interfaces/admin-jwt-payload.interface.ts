@@ -2,6 +2,7 @@ export interface AdminJwtPayload {
   sub: string; // Admin user ID
   email: string;
   role: string;
+  sid: string;
   iat: number;
   exp: number;
 }

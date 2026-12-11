@@ -50,10 +50,15 @@ class _HomeTabState extends ConsumerState<HomeTab> {
         throw Exception('Not authenticated. Please log in again.');
       }
 
-      final branches = await ref
-          .read(authRepositoryProvider)
-          .getBranches(token);
-      final staff = await ref.read(authRepositoryProvider).getStaff(token);
+      // Branches and staff are independent reads — fetch concurrently
+      // instead of serializing two round-trips on every dashboard load.
+      final repo = ref.read(authRepositoryProvider);
+      final results = await Future.wait([
+        repo.getBranches(token),
+        repo.getStaff(token),
+      ]);
+      final branches = results[0];
+      final staff = results[1];
       if (mounted) {
         setState(() {
           _branches = branches;
@@ -346,17 +351,10 @@ class _BranchSelector extends StatelessWidget {
                 value: selectedBranchId,
                 isExpanded: true,
                 dropdownColor: AppTokens.white,
-                icon: Container(
-                  padding: const EdgeInsets.all(AppTokens.spaceXs),
-                  decoration: BoxDecoration(
-                    color: AppTokens.ice100,
-                    borderRadius: BorderRadius.circular(AppTokens.radiusSm),
-                  ),
-                  child: const Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    color: AppTokens.inkMuted,
-                    size: AppTokens.componentIconMd,
-                  ),
+                icon: const Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  color: AppTokens.inkMuted,
+                  size: AppTokens.componentIconMd,
                 ),
                 style: AppTokens.manrope(
                   size: AppTokens.textBody,
@@ -457,7 +455,11 @@ class _LiveStatsRow extends ConsumerWidget {
             color: AppTokens.ink,
           ),
           const SizedBox(width: AppTokens.badgeSmallPaddingH),
-          _LiveStatCard(value: flagged, label: 'Flagged', color: AppTokens.ink),
+          _LiveStatCard(
+            value: flagged,
+            label: 'Flagged',
+            color: AppTokens.errorStrong,
+          ),
           const SizedBox(width: AppTokens.badgeSmallPaddingH),
           _LiveStatCard(value: txns, label: 'Txns Today', color: AppTokens.ink),
         ],
@@ -681,7 +683,7 @@ class _TodayPaymentsCard extends ConsumerWidget {
             _PaymentStat(
               label: 'Flagged',
               value: '${s.highRisk}',
-              color: AppTokens.ice400,
+              color: AppTokens.errorStrong,
             ),
             const SizedBox(width: AppTokens.space2xl),
             _PaymentStat(

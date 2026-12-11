@@ -1,75 +1,35 @@
-# React + TypeScript + Vite
+# SnapVerify Admin Panel
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+React + TypeScript + Vite admin console for platform administrators.
 
-Currently, two official plugins are available:
+## Setup
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
+```bash
+npm install
+cp .env.example .env
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+Set `VITE_API_URL` to the backend base URL:
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+- local: `http://localhost:3000`
+- staging: `https://snapverify-backend-staging.onrender.com`
+- production: `https://snapverify.onrender.com`
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+The app fails fast at build/startup when `VITE_API_URL` is missing or when a non-localhost URL does not use HTTPS. Vite exposes `VITE_` variables to the browser, so never put secrets in this file.
 
+## Commands
+
+```bash
+npm run dev
+npm run build
+npm run lint
+npm run preview
 ```
+
+## Deployment
+
+Deploy to Vercel with `VITE_API_URL` configured in the project environment. `vercel.json` provides SPA rewrites plus production headers: CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, a strict referrer policy, and disabled camera/microphone/geolocation/payment permissions. `index.html` also carries a compatible CSP meta policy for other static hosts.
+
+## Security notes
+
+Admin access and refresh tokens are currently stored in `localStorage` because the backend admin auth flow returns tokens in the response body. This exposes them to any XSS that executes in the admin origin. Keep the strict CSP, avoid third-party scripts, and restrict admin access to trusted operators. Migrating admin auth to backend-set HttpOnly, Secure, SameSite cookies is required before treating the admin session as XSS-resistant.

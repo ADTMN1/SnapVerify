@@ -151,24 +151,21 @@ class _ActivateInvitationScreenState
 
   @override
   Widget build(BuildContext context) {
-    return SvAppShell(
-      title: 'Activate Account',
-      subtitle: _stepSubtitle,
-      scrollable: false,
-      padding: EdgeInsets.zero,
-      child: _buildBody(),
+    return Scaffold(
+      backgroundColor: AppTokens.ice50,
+      body: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SvDashboardHeader(
+              title: 'Activate Account',
+              onBack: () => Navigator.of(context).pop(),
+            ),
+            Expanded(child: _buildBody()),
+          ],
+        ),
+      ),
     );
-  }
-
-  String get _stepSubtitle {
-    switch (_step) {
-      case 0:
-        return 'Scan invitation code';
-      case 1:
-        return 'Review invitation details';
-      default:
-        return 'Set your password';
-    }
   }
 
   Widget _buildBody() {
@@ -202,7 +199,7 @@ class _ActivateInvitationScreenState
                   height: AppTokens.statTileSize * 5,
                   decoration: BoxDecoration(
                     border: Border.all(
-                      color: AppTokens.cameraActionBackground,
+                      color: AppTokens.white,
                       width: AppTokens.componentBorderWidthStrong * 2,
                     ),
                     borderRadius: BorderRadius.circular(AppTokens.radius2xl),
@@ -308,6 +305,12 @@ class _ActivateInvitationScreenState
               _token = null;
               _error = null;
             }),
+            style: ButtonStyle(
+              foregroundColor: WidgetStatePropertyAll<Color>(AppTokens.ink),
+              overlayColor: WidgetStatePropertyAll<Color>(
+                AppTokens.transparent,
+              ),
+            ),
             child: Text(
               'Scan a different code',
               style: AppText.labelLarge.copyWith(color: AppTokens.ink),

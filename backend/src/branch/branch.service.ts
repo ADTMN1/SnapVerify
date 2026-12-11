@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { assignedBranchScope } from '../auth/branch-scope';
 import { CreateBranchDto } from './dto/create-branch.dto';
 
 @Injectable()
@@ -17,7 +18,15 @@ export class BranchService {
     });
   }
 
-  async findAll(organizationId: string, branchId?: string) {
+  async findAll(
+    organizationId: string,
+    callerRole?: string,
+    callerBranchId?: string | null,
+  ) {
+    const branchId = assignedBranchScope({
+      role: callerRole,
+      branchId: callerBranchId,
+    });
     return this.prisma.branch.findMany({
       where: {
         organizationId,
@@ -27,9 +36,22 @@ export class BranchService {
     });
   }
 
-  async findOne(id: string, organizationId: string) {
+  async findOne(
+    id: string,
+    organizationId: string,
+    callerRole?: string,
+    callerBranchId?: string | null,
+  ) {
+    const branchId = assignedBranchScope({
+      role: callerRole,
+      branchId: callerBranchId,
+    });
     return this.prisma.branch.findFirst({
-      where: { id, organizationId },
+      where: {
+        id,
+        organizationId,
+        ...(branchId ? { id: branchId } : {}),
+      },
     });
   }
 

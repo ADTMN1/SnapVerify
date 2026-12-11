@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/language_provider.dart';
 import '../../core/utils/toast_service.dart';
@@ -17,8 +19,7 @@ class ForgotPasswordScreen extends ConsumerStatefulWidget {
       _ForgotPasswordScreenState();
 }
 
-class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
-    with SingleTickerProviderStateMixin {
+class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
   // State
   bool _obscurePassword = true;
   bool _obscureConfirmPassword = true;
@@ -47,6 +48,11 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
   String? _passwordError;
   String? _confirmPasswordError;
 
+  bool _otpSent = false;
+  bool _canResendOtp = false;
+  int _resendTimer = 60;
+  Timer? _resendTicker;
+
   @override
   void initState() {
     super.initState();
@@ -61,6 +67,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
     ref.read(authNotifierProvider.notifier).clearError();
     setState(() {
       _emailError = null;
+      _otpError = null;
       _passwordError = null;
       _confirmPasswordError = null;
     });
@@ -86,6 +93,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
   @override
   void dispose() {
     ref.read(authNotifierProvider.notifier).clearError();
+    _resendTicker?.cancel();
     _emailController.removeListener(_clearError);
     _otpController.removeListener(_clearError);
     _passwordController.removeListener(_clearError);
@@ -101,29 +109,30 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
     super.dispose();
   }
 
-  bool _otpSent = false;
-  bool _canResendOtp = false;
-  int _resendTimer = 60;
-
-  Future<void> _startResendTimer() async {
-    for (int i = 59; i >= 0; i--) {
-      if (!mounted) return;
-      setState(() => _resendTimer = i);
-      await Future.delayed(const Duration(seconds: 1));
-    }
-    if (mounted) {
-      setState(() => _canResendOtp = true);
-    }
+  void _startResendTimer() {
+    _resendTicker?.cancel();
+    _resendTicker = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      setState(() => _resendTimer = _resendTimer - 1);
+      if (_resendTimer <= 0) {
+        timer.cancel();
+        setState(() => _canResendOtp = true);
+      }
+    });
   }
 
   Future<void> _sendResetOtp() async {
+    final l10n = AppLocalizations.of(context)!;
     final email = _emailController.text.trim().toLowerCase();
     if (email.isEmpty) {
-      setState(() => _emailError = 'Email is required.');
+      setState(() => _emailError = l10n.emailRequired);
       return;
     }
     if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email)) {
-      setState(() => _emailError = 'Please enter a valid email address.');
+      setState(() => _emailError = l10n.invalidEmail);
       return;
     }
 
@@ -137,13 +146,12 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
         _resendTimer = 60;
       });
       _startResendTimer();
-      ToastService.showSuccess(
-        'If the account exists, a reset code has been sent.',
-      );
+      ToastService.showSuccess(l10n.resetCodeSent);
     }
   }
 
   Future<void> _resendOtp() async {
+    final l10n = AppLocalizations.of(context)!;
     final email = _emailController.text.trim().toLowerCase();
     final notifier = ref.read(authNotifierProvider.notifier);
     await notifier.forgotPassword(email);
@@ -151,42 +159,41 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
     if (authState.status != AuthStatus.error && mounted) {
       setState(() => _canResendOtp = false);
       _startResendTimer();
-      ToastService.showSuccess('New reset code sent!');
+      ToastService.showSuccess(l10n.newResetCodeSent);
     }
   }
 
   Future<void> _submitReset() async {
+    final l10n = AppLocalizations.of(context)!;
     final email = _emailController.text.trim().toLowerCase();
 
     final otp = _otpController.text.trim();
     if (otp.isEmpty) {
-      setState(() => _otpError = 'Verification code is required.');
+      setState(() => _otpError = l10n.otpRequired);
       return;
     }
     if (otp.length != 6) {
-      setState(() => _otpError = 'Verification code must be 6 digits.');
+      setState(() => _otpError = l10n.otpSixDigits);
       return;
     }
 
     final password = _passwordController.text.trim();
     if (password.isEmpty) {
-      setState(() => _passwordError = 'Password is required.');
+      setState(() => _passwordError = l10n.passwordRequired);
       return;
     }
     if (password.length < 8) {
-      setState(
-        () => _passwordError = 'Password must be at least 8 characters.',
-      );
+      setState(() => _passwordError = l10n.passwordMinLength);
       return;
     }
 
     final confirmPassword = _confirmPasswordController.text.trim();
     if (confirmPassword.isEmpty) {
-      setState(() => _confirmPasswordError = 'Please confirm your password.');
+      setState(() => _confirmPasswordError = l10n.confirmPasswordRequired);
       return;
     }
     if (password != confirmPassword) {
-      setState(() => _confirmPasswordError = 'Passwords do not match.');
+      setState(() => _confirmPasswordError = l10n.passwordsDoNotMatch);
       return;
     }
 
@@ -196,7 +203,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
 
     final authState = ref.read(authNotifierProvider);
     if (authState.status != AuthStatus.error) {
-      ToastService.showSuccess('Password reset successfully!');
+      ToastService.showSuccess(l10n.passwordResetSuccess);
       if (mounted) {
         Navigator.pushReplacement(
           context,
@@ -209,66 +216,91 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
   @override
   Widget build(BuildContext context) {
     final authState = ref.watch(authNotifierProvider);
+    final topInset = MediaQuery.of(context).padding.top;
+    final bottomInset = MediaQuery.of(context).padding.bottom;
+    final headerHeight = AppTokens.headerVisibleHeight + topInset;
 
     return Scaffold(
       backgroundColor: AppTokens.ice50,
-      body: SafeArea(
-        child: GestureDetector(
-          onTap: () => FocusScope.of(context).unfocus(),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppTokens.sheetHorizontalPadding,
-              vertical: AppTokens.sheetBottomPadding,
+      body: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => FocusScope.of(context).unfocus(),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              height: headerHeight + AppTokens.sheetTopRadius,
+              child: _buildHeader(topInset),
             ),
-            child: Align(
-              alignment: Alignment.topCenter,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(
-                  maxWidth: AppTokens.formMaxWidth,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    AuthTopBar(
-                      onBack: () => Navigator.pop(context),
-                      trailing: _buildLanguageSwitcher(),
-                    ),
-                    const SizedBox(height: AppTokens.titleToggleGap),
-                    _buildTitle(
-                      'Reset Password',
-                      'Enter your email and we\'ll send you a verification code',
-                    ),
-                    const SizedBox(height: AppTokens.fieldGap),
-                    _buildEmailField(),
-                    if (_otpSent) ...[
-                      const SizedBox(height: AppTokens.fieldGap),
-                      _buildOtpField(),
-                      const SizedBox(height: AppTokens.fieldErrorGap),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: AuthTextLink(
-                          label: _canResendOtp
-                              ? 'Resend code'
-                              : 'Resend code ($_resendTimer)',
-                          onPressed: _resendOtp,
-                          enabled: _canResendOtp,
-                        ),
-                      ),
-                      const SizedBox(height: AppTokens.fieldGap),
-                      _buildPasswordField(),
-                      const SizedBox(height: AppTokens.fieldGap),
-                      _buildConfirmPasswordField(),
-                    ],
-                    const SizedBox(height: AppTokens.buttonGap),
-                    _buildNavigationButtons(authState),
-                    const SizedBox(height: AppTokens.bottomGap),
-                    _buildLoginLink(),
-                  ],
+            Positioned(
+              top: headerHeight - AppTokens.sheetOverlap,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: _buildSheet(authState, bottomInset),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeader(double topInset) {
+    final logoTop = topInset + AppTokens.logoTopGap;
+    final headerHeight =
+        AppTokens.headerVisibleHeight + topInset + AppTokens.sheetTopRadius;
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light.copyWith(
+        statusBarColor: AppTokens.obsidian950,
+        statusBarIconBrightness: Brightness.light,
+        statusBarBrightness: Brightness.dark,
+        systemNavigationBarColor: AppTokens.ice50,
+      ),
+      child: SizedBox(
+        width: double.infinity,
+        height: headerHeight,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: RepaintBoundary(
+                child: ExcludeSemantics(
+                  child: CustomPaint(
+                    painter: const AppHeaderPatternPainter(),
+                    child: const SizedBox.expand(),
+                  ),
                 ),
               ),
             ),
-          ),
+            Positioned(
+              top: topInset + AppTokens.authTopBarInset,
+              left: AppTokens.authTopBarInset,
+              child: AuthBackButton(
+                onTap: () => Navigator.pop(context),
+              ),
+            ),
+            Positioned(
+              top: logoTop,
+              left: 0,
+              right: 0,
+              child: Center(child: _buildLogo()),
+            ),
+          ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildLogo() {
+    return Semantics(
+      label: 'App logo',
+      child: SizedBox(
+        width: AppTokens.logoTileSize + AppTokens.spaceXs,
+        height: AppTokens.logoTileSize + AppTokens.spaceXs,
+        child: const CustomPaint(painter: AppLogoPainter()),
       ),
     );
   }
@@ -288,14 +320,149 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
     );
   }
 
-  Widget _buildTitle(String title, String subtitle) {
+  Widget _buildSheet(AuthState authState, double bottomInset) {
+    final l10n = AppLocalizations.of(context)!;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light.copyWith(
+        systemNavigationBarColor: AppTokens.ice50,
+        systemNavigationBarDividerColor: AppTokens.ice50,
+        systemNavigationBarIconBrightness: Brightness.dark,
+      ),
+      child: Container(
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          color: AppTokens.ice50,
+          borderRadius: BorderRadius.only(
+            topLeft: Radius.circular(AppTokens.sheetTopRadius),
+          ),
+        ),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: CustomScrollView(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                slivers: [
+                  SliverFillRemaining(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        return SingleChildScrollView(
+                          physics: const ClampingScrollPhysics(),
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minHeight: constraints.maxHeight,
+                            ),
+                            child: Align(
+                              alignment: Alignment.topCenter,
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: AppTokens.formMaxWidth,
+                                ),
+                                child: Padding(
+                                  padding: EdgeInsets.fromLTRB(
+                                    AppTokens.sheetHorizontalPadding,
+                                    AppTokens.sheetTopPadding,
+                                    AppTokens.sheetHorizontalPadding,
+                                    AppTokens.sheetBottomPadding + bottomInset,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      const SizedBox(
+                                        height:
+                                            AppTokens.languageTopPadding +
+                                            AppTokens.languageItemHeight +
+                                            AppTokens.languagePillPadding * 2 +
+                                            AppTokens.titleLanguageGap,
+                                      ),
+                                      _buildTitle(),
+                                      const SizedBox(
+                                        height: AppTokens.fieldGap,
+                                      ),
+                                      _buildEmailField(),
+                                      if (_otpSent) ...[
+                                        const SizedBox(
+                                          height: AppTokens.fieldGap,
+                                        ),
+                                        _buildOtpField(),
+                                        const SizedBox(
+                                          height: AppTokens.fieldErrorGap,
+                                        ),
+                                        Align(
+                                          alignment: Alignment.centerRight,
+                                          child: AuthTextLink(
+                                            label: _canResendOtp
+                                                ? l10n.resendCode
+                                                : l10n.resendCodeTimer(
+                                                    _resendTimer.toString()),
+                                            onPressed: _resendOtp,
+                                            enabled: _canResendOtp,
+                                          ),
+                                        ),
+                                        const SizedBox(
+                                          height: AppTokens.fieldGap,
+                                        ),
+                                        _buildPasswordField(),
+                                        const SizedBox(
+                                          height: AppTokens.fieldGap,
+                                        ),
+                                        _buildConfirmPasswordField(),
+                                      ],
+                                      if (authState.status ==
+                                          AuthStatus.error) ...[
+                                        const SizedBox(
+                                          height: AppTokens.fieldGap,
+                                        ),
+                                        _buildErrorBox(authState),
+                                      ],
+                                      const SizedBox(
+                                        height: AppTokens.buttonGap,
+                                      ),
+                                      _buildPrimaryButton(authState, l10n),
+                                      const SizedBox(
+                                        height: AppTokens.bottomGap,
+                                      ),
+                                      _buildLoginLink(l10n),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Positioned(
+              top: AppTokens.languageTopPadding,
+              right: AppTokens.languageRightPadding,
+              child: _buildLanguageSwitcher(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTitle() {
+    final l10n = AppLocalizations.of(context)!;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(title, textAlign: TextAlign.center, style: AppText.authTitle),
+        Text(
+          _otpSent ? l10n.resetPasswordTitle : l10n.forgotPasswordTitle,
+          textAlign: TextAlign.center,
+          style: AppText.authTitle,
+        ),
         const SizedBox(height: AppTokens.spaceXs),
         Text(
-          subtitle,
+          _otpSent
+              ? l10n.resetPasswordSubtitle
+              : l10n.forgotPasswordSubtitle,
           textAlign: TextAlign.center,
           style: AppText.authSubtitle,
         ),
@@ -304,11 +471,12 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
   }
 
   Widget _buildOtpField() {
+    final l10n = AppLocalizations.of(context)!;
     return AuthTextField(
       controller: _otpController,
       focusNode: _otpFocusNode,
       focused: _otpFocused,
-      label: 'Verification code',
+      label: l10n.verificationCodeLabel,
       hint: '123456',
       error: _otpError,
       keyboardType: TextInputType.number,
@@ -317,11 +485,12 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
   }
 
   Widget _buildEmailField() {
+    final l10n = AppLocalizations.of(context)!;
     return AuthTextField(
       controller: _emailController,
       focusNode: _emailFocusNode,
       focused: _emailFocused,
-      label: AppLocalizations.of(context)!.email,
+      label: l10n.email,
       hint: 'you@example.com',
       error: _emailError,
       keyboardType: TextInputType.emailAddress,
@@ -330,12 +499,13 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
   }
 
   Widget _buildPasswordField() {
+    final l10n = AppLocalizations.of(context)!;
     return AuthTextField(
       controller: _passwordController,
       focusNode: _passwordFocusNode,
       focused: _passwordFocused,
-      label: AppLocalizations.of(context)!.password,
-      hint: '••••••••',
+      label: l10n.password,
+      hint: '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022',
       error: _passwordError,
       obscure: _obscurePassword,
       autofill: AutofillHints.password,
@@ -347,12 +517,13 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
   }
 
   Widget _buildConfirmPasswordField() {
+    final l10n = AppLocalizations.of(context)!;
     return AuthTextField(
       controller: _confirmPasswordController,
       focusNode: _confirmPasswordFocusNode,
       focused: _confirmPasswordFocused,
-      label: AppLocalizations.of(context)!.confirmPassword,
-      hint: '••••••••',
+      label: l10n.confirmPassword,
+      hint: '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022',
       error: _confirmPasswordError,
       obscure: _obscureConfirmPassword,
       autofill: AutofillHints.password,
@@ -364,16 +535,16 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
     );
   }
 
-  Widget _buildNavigationButtons(AuthState authState) {
+  Widget _buildPrimaryButton(AuthState authState, AppLocalizations l10n) {
     if (authState.status == AuthStatus.loading) {
       return const Center(child: SvLoader.page());
     }
 
     if (authState.status == AuthStatus.error) {
-      return _buildErrorState(authState);
+      return _buildErrorState(authState, l10n);
     }
 
-    final text = _otpSent ? 'Reset Password' : 'Send Code';
+    final text = _otpSent ? l10n.resetPasswordButton : l10n.sendCodeButton;
     return AuthPrimaryButton(
       label: text,
       loadingLabel: text,
@@ -382,7 +553,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
     );
   }
 
-  Widget _buildErrorState(AuthState authState) {
+  Widget _buildErrorState(AuthState authState, AppLocalizations l10n) {
     void clearError() {
       ref.read(authNotifierProvider.notifier).clearError();
     }
@@ -390,17 +561,16 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
     return Column(
       children: [
         AuthErrorBanner(
-          title: AppLocalizations.of(context)!.error,
+          title: l10n.error,
           message:
-              authState.errorMessage ??
-              AppLocalizations.of(context)!.anErrorOccurred,
-          retryLabel: AppLocalizations.of(context)!.retry,
+              authState.errorMessage ?? l10n.anErrorOccurred,
+          retryLabel: l10n.retry,
           onRetry: clearError,
         ),
         const SizedBox(height: AppTokens.fieldGap),
         AuthPrimaryButton(
-          label: 'Try Again',
-          loadingLabel: 'Try Again',
+          label: l10n.tryAgainButton,
+          loadingLabel: l10n.tryAgainButton,
           isLoading: false,
           onPressed: clearError,
         ),
@@ -408,10 +578,18 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
     );
   }
 
-  Widget _buildLoginLink() {
+  Widget _buildErrorBox(AuthState authState) {
+    final l10n = AppLocalizations.of(context)!;
+    return AuthErrorBanner(
+      message:
+          authState.errorMessage ?? l10n.anErrorOccurred,
+    );
+  }
+
+  Widget _buildLoginLink(AppLocalizations l10n) {
     return AuthBottomLine(
-      prompt: AppLocalizations.of(context)!.alreadyHaveAccount,
-      action: AppLocalizations.of(context)!.loginNow,
+      prompt: l10n.alreadyHaveAccount,
+      action: l10n.loginNow,
       onTap: () {
         Navigator.pushReplacement(
           context,

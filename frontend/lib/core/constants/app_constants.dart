@@ -93,7 +93,7 @@ class AppConstants {
 
   static bool get isStaging => environment == 'staging';
 
-  static bool get isReleaseBuild => environment != 'dev';
+  static bool get isReleaseBuild => kReleaseMode || environment != 'dev';
 
   static void _validateBaseUrl(String url) {
     final uri = Uri.tryParse(url);

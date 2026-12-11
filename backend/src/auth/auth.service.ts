@@ -17,6 +17,7 @@ import {
   REMEMBERED_REFRESH_TTL_MS,
 } from './jwt.service';
 import { Role } from '@prisma/client';
+import { assertBranchAllowed, managerBranchScope } from './branch-scope';
 import { RegisterDto } from './dto/email-auth.dto';
 import {
   subscriptionDto,
@@ -158,6 +159,11 @@ export class AuthService {
         'Account not found. Please register again.',
       );
     }
+    if (user.status !== 'active') {
+      throw new UnauthorizedException(
+        'Your account is not active. Please log in again.',
+      );
+    }
 
     await this.prisma.user.update({
       where: { id: user.id },
@@ -172,18 +178,26 @@ export class AuthService {
         'No active business assignment found. Please contact support.',
       );
     }
+    const eligibleAssignments = activeAssignments.filter(
+      (a) => a.organization?.status === 'active',
+    );
+    if (eligibleAssignments.length === 0) {
+      throw new UnauthorizedException(
+        'This organization is not active. Please contact support.',
+      );
+    }
 
-    if (activeAssignments.length > 1) {
-      return this.buildBusinessSelectionResponse(user, activeAssignments);
+    if (eligibleAssignments.length > 1) {
+      return this.buildBusinessSelectionResponse(user, eligibleAssignments);
     }
 
     const tokens = await this.jwtService.generateTokens(
       user.id,
-      activeAssignments[0].organizationId,
-      activeAssignments[0].role,
-      activeAssignments[0].branchId ?? undefined,
+      eligibleAssignments[0].organizationId,
+      eligibleAssignments[0].role,
+      eligibleAssignments[0].branchId ?? undefined,
     );
-    return await this.buildAuthResponse(user, activeAssignments[0], tokens);
+    return await this.buildAuthResponse(user, eligibleAssignments[0], tokens);
   }
 
   // ── Resend verification OTP ────────────────────────────────────────────────
@@ -249,15 +263,6 @@ export class AuthService {
       );
     }
 
-    if (isEmail && !user.emailVerified) {
-      await this.otpService
-        .generateOtp(user.email!, OTP_PURPOSES.REGISTER)
-        .catch(() => undefined);
-      throw new UnauthorizedException(
-        'Please verify your email first. A new verification code has been sent.',
-      );
-    }
-
     const { valid, needsRehash } = await this.passwordService.verify(
       user.passwordHash,
       password,
@@ -273,6 +278,21 @@ export class AuthService {
       );
       throw new UnauthorizedException(
         'Invalid email or password. Please try again.',
+      );
+    }
+
+    // Only a caller who proved knowledge of the password may trigger a new
+    // verification email; this prevents unauthenticated OTP-send abuse.
+    if (isEmail && !user.emailVerified) {
+      // Never block the login response on the external email provider.
+      // Dispatching is single-flighted and every failure is logged by the OTP
+      // service, so a request can be retried via "resend verification".
+      this.otpService.generateOtpInBackground(
+        user.email!,
+        OTP_PURPOSES.REGISTER,
+      );
+      throw new UnauthorizedException(
+        'Please verify your email first. If you do not receive a code shortly, request a new one.',
       );
     }
 
@@ -301,9 +321,23 @@ export class AuthService {
       );
     }
 
-    // Multi-business: if user has multiple orgs and none specified, return selection
-    if (activeAssignments.length > 1 && !organizationId) {
-      return this.buildBusinessSelectionResponse(user, activeAssignments);
+    // Only organizations that are currently active may mint a session. An
+    // unrelated suspended organization must not block a user from their
+    // healthy businesses.
+    const eligibleAssignments = activeAssignments.filter(
+      (a) => a.organization?.status === 'active',
+    );
+
+    if (eligibleAssignments.length === 0) {
+      throw new UnauthorizedException(
+        'This organization is not active. Please contact support.',
+      );
+    }
+
+    // Multi-business: if the user has multiple usable orgs and none was
+    // specified, return a selection challenge containing only active orgs.
+    if (eligibleAssignments.length > 1 && !organizationId) {
+      return this.buildBusinessSelectionResponse(user, eligibleAssignments);
     }
 
     let assignment;
@@ -316,24 +350,34 @@ export class AuthService {
           'You are not a member of this organization.',
         );
       }
-    } else if (activeAssignments.length === 1) {
-      assignment = activeAssignments[0];
+      if (assignment.organization?.status !== 'active') {
+        throw new UnauthorizedException(
+          'This organization is not active. Please contact support.',
+        );
+      }
+    } else if (eligibleAssignments.length === 1) {
+      assignment = eligibleAssignments[0];
     } else {
       throw new BadRequestException(
         'Please select which organization to log in to.',
       );
     }
 
-    const tokens = await this.jwtService.generateTokens(
-      user.id,
-      assignment.organizationId,
-      assignment.role,
-      assignment.branchId ?? undefined,
-      undefined,
-      undefined,
-      rememberMe ? REMEMBERED_REFRESH_TTL_MS : DEFAULT_REFRESH_TTL_MS,
-    );
-    return await this.buildAuthResponse(user, assignment, tokens);
+    // Refresh-token persistence and subscription lookup are independent, so
+    // run them concurrently instead of paying two sequential DB round-trips.
+    const [tokens, subscription] = await Promise.all([
+      this.jwtService.generateTokens(
+        user.id,
+        assignment.organizationId,
+        assignment.role,
+        assignment.branchId ?? undefined,
+        undefined,
+        undefined,
+        rememberMe ? REMEMBERED_REFRESH_TTL_MS : DEFAULT_REFRESH_TTL_MS,
+      ),
+      this.latestSubscription(assignment.organizationId),
+    ]);
+    return await this.buildAuthResponse(user, assignment, tokens, subscription);
   }
 
   // ── Business switching (fresh single-use challenge) ─────────────────────
@@ -351,7 +395,18 @@ export class AuthService {
     if (!user) {
       throw new UnauthorizedException('Account not found.');
     }
-    if (user.userAssignments.length < 2) {
+    if (user.status !== 'active') {
+      throw new UnauthorizedException(
+        'Your account is not active. Please log in again.',
+      );
+    }
+
+    // Only active organizations are selectable. Suspended memberships are
+    // filtered out rather than blocking the whole switch flow.
+    const eligibleAssignments = user.userAssignments.filter(
+      (a) => a.organization?.status === 'active',
+    );
+    if (eligibleAssignments.length < 2) {
       throw new BadRequestException(
         'Business switching requires more than one organization.',
       );
@@ -361,7 +416,7 @@ export class AuthService {
       await this.jwtService.generateBusinessSelectionChallenge(user.id);
     return {
       selectionToken,
-      businesses: user.userAssignments.map((a) => ({
+      businesses: eligibleAssignments.map((a) => ({
         organizationId: a.organizationId,
         organizationName: a.organization?.name,
         role: a.role,
@@ -392,14 +447,29 @@ export class AuthService {
     if (!user) {
       throw new UnauthorizedException('Account not found.');
     }
-
+    if (user.status !== 'active') {
+      throw new UnauthorizedException(
+        'Your account is not active. Please log in again.',
+      );
+    }
     const assignment = user.userAssignments.find(
-      (a) => a.organizationId === organizationId,
+      (a) => a.organizationId === organizationId && a.status === 'active',
     );
 
     if (!assignment) {
       throw new BadRequestException(
         'You are not a member of this organization',
+      );
+    }
+
+    // Only the *selected* organization is validated. A suspended membership
+    // in an unrelated organization must not block selection of a healthy
+    // business — assignments here are already restricted to active ones by
+    // the query above, so an inactive selected membership reads as
+    // "not a member" and can never mint a session.
+    if (assignment.organization?.status !== 'active') {
+      throw new UnauthorizedException(
+        'This organization is not active. Please contact support.',
       );
     }
 
@@ -514,7 +584,13 @@ export class AuthService {
     username: string,
     role: Role,
     branchId?: string,
+    callerRole?: string,
+    callerBranchId?: string | null,
   ) {
+    const caller = { role: callerRole, branchId: callerBranchId };
+    const managedBranchId = managerBranchScope(caller);
+    assertBranchAllowed(branchId ?? null, managedBranchId);
+    const targetBranchId = managedBranchId ?? branchId;
     const normalizedUsername = username.trim().toLowerCase();
     if (!/^[a-z0-9._-]{3,30}$/.test(normalizedUsername)) {
       throw new BadRequestException(
@@ -528,9 +604,9 @@ export class AuthService {
       );
     }
 
-    if (branchId) {
+    if (targetBranchId) {
       const branch = await this.prisma.branch.findFirst({
-        where: { id: branchId, organizationId },
+        where: { id: targetBranchId, organizationId },
       });
       if (!branch) {
         throw new BadRequestException(
@@ -563,7 +639,7 @@ export class AuthService {
         username: normalizedUsername,
         organizationId,
         role,
-        branchId: branchId || null,
+        branchId: targetBranchId || null,
         status: 'PENDING',
         expiresAt,
       },
@@ -577,12 +653,22 @@ export class AuthService {
   }
 
   // ── List invitations for the organization (owner/manager) ─────────────────
-  async listInvitations(organizationId: string) {
+  async listInvitations(
+    organizationId: string,
+    callerRole?: string,
+    callerBranchId?: string | null,
+  ) {
+    const branchId = managerBranchScope({
+      role: callerRole,
+      branchId: callerBranchId,
+    });
+    const branchFilter = branchId ? { branchId } : {};
     const now = new Date();
     // Expire stale PENDING rows lazily so the UI always reflects reality.
     await this.prisma.invitation.updateMany({
       where: {
         organizationId,
+        ...branchFilter,
         status: 'PENDING',
         expiresAt: { lt: now },
       },
@@ -590,16 +676,29 @@ export class AuthService {
     });
 
     return this.prisma.invitation.findMany({
-      where: { organizationId },
+      where: { organizationId, ...branchFilter },
       orderBy: { createdAt: 'desc' },
       include: { branch: { select: { id: true, name: true } } },
     });
   }
 
   // ── Revoke a pending invitation (owner/manager) ───────────────────────────
-  async revokeInvitation(invitationId: string, organizationId: string) {
+  async revokeInvitation(
+    invitationId: string,
+    organizationId: string,
+    callerRole?: string,
+    callerBranchId?: string | null,
+  ) {
+    const branchId = managerBranchScope({
+      role: callerRole,
+      branchId: callerBranchId,
+    });
     const invitation = await this.prisma.invitation.findFirst({
-      where: { id: invitationId, organizationId },
+      where: {
+        id: invitationId,
+        organizationId,
+        ...(branchId ? { branchId } : {}),
+      },
     });
     if (!invitation) {
       throw new NotFoundException('Invitation not found.');
@@ -618,9 +717,22 @@ export class AuthService {
   }
 
   // ── Regenerate a QR invitation (new token, fresh 10-minute expiry) ────────
-  async regenerateInvitation(invitationId: string, organizationId: string) {
+  async regenerateInvitation(
+    invitationId: string,
+    organizationId: string,
+    callerRole?: string,
+    callerBranchId?: string | null,
+  ) {
+    const branchId = managerBranchScope({
+      role: callerRole,
+      branchId: callerBranchId,
+    });
     const invitation = await this.prisma.invitation.findFirst({
-      where: { id: invitationId, organizationId },
+      where: {
+        id: invitationId,
+        organizationId,
+        ...(branchId ? { branchId } : {}),
+      },
     });
     if (!invitation) {
       throw new NotFoundException('Invitation not found.');
@@ -644,11 +756,21 @@ export class AuthService {
     });
   }
 
-  async getInvitation(phone: string, organizationId: string) {
+  async getInvitation(
+    phone: string,
+    organizationId: string,
+    callerRole?: string,
+    callerBranchId?: string | null,
+  ) {
+    const branchId = managerBranchScope({
+      role: callerRole,
+      branchId: callerBranchId,
+    });
     const invitations = await this.prisma.invitation.findMany({
       where: {
         phone,
         organizationId,
+        ...(branchId ? { branchId } : {}),
         status: 'PENDING',
         expiresAt: { gt: new Date() },
       },
@@ -870,27 +992,42 @@ export class AuthService {
 
   // ── Get current user and organization ────────────────────────────────────
   async getMe(userId: string, organizationId: string) {
-    const user = await this.prisma.user.findUniqueOrThrow({
-      where: { id: userId },
-      include: { userAssignments: true },
-    });
-    const organization = await this.prisma.organization.findUniqueOrThrow({
-      where: { id: organizationId },
-    });
+    // The three reads are independent. Only the fields consumed by
+    // sanitizeUser are selected (assignments are not part of this payload).
+    const [user, organization, subscription] = await Promise.all([
+      this.prisma.user.findUniqueOrThrow({
+        where: { id: userId },
+      }),
+      this.prisma.organization.findUniqueOrThrow({
+        where: { id: organizationId },
+      }),
+      this.latestSubscription(organizationId),
+    ]);
     return {
       user: this.sanitizeUser(user),
       organization,
-      subscription: await this.latestSubscription(organizationId),
+      subscription,
     };
   }
 
   // ── List staff for an organization ────────────────────────────────────────
-  async getStaff(organizationId: string, branchId?: string) {
+  async getStaff(
+    organizationId: string,
+    branchId?: string,
+    callerRole?: string,
+    callerBranchId?: string | null,
+  ) {
+    const managedBranchId = managerBranchScope({
+      role: callerRole,
+      branchId: callerBranchId,
+    });
+    const effectiveBranchId =
+      managedBranchId ?? (callerRole ? undefined : branchId);
     return this.prisma.userBusinessAssignment.findMany({
       where: {
         organizationId,
         role: { not: 'OWNER' },
-        ...(branchId ? { branchId } : {}),
+        ...(effectiveBranchId ? { branchId: effectiveBranchId } : {}),
       },
       orderBy: { createdAt: 'desc' },
       include: {
@@ -931,6 +1068,7 @@ export class AuthService {
     await this.prisma.userBusinessAssignment.delete({
       where: { id: staffAssignmentId },
     });
+    await this.jwtService.logoutAll(assignment.userId);
 
     return { message: 'Staff member removed successfully' };
   }
@@ -943,15 +1081,25 @@ export class AuthService {
     role: Role,
     callerRole: string,
     branchId?: string,
+    callerBranchId?: string | null,
   ) {
     if (role === Role.OWNER && callerRole !== Role.OWNER) {
-      throw new BadRequestException(
-        'Only an owner can assign the OWNER role.',
-      );
+      throw new BadRequestException('Only an owner can assign the OWNER role.');
     }
 
+    const managedBranchId = managerBranchScope({
+      role: callerRole,
+      branchId: callerBranchId,
+    });
+    assertBranchAllowed(branchId ?? null, managedBranchId);
+    const targetBranchId = managedBranchId ?? branchId;
+
     const assignment = await this.prisma.userBusinessAssignment.findFirst({
-      where: { id: staffAssignmentId, organizationId },
+      where: {
+        id: staffAssignmentId,
+        organizationId,
+        ...(managedBranchId ? { branchId: managedBranchId } : {}),
+      },
       include: { user: true },
     });
 
@@ -965,9 +1113,9 @@ export class AuthService {
       throw new BadRequestException('Cannot update the organization owner.');
     }
 
-    if (branchId) {
+    if (targetBranchId) {
       const branch = await this.prisma.branch.findFirst({
-        where: { id: branchId, organizationId },
+        where: { id: targetBranchId, organizationId },
       });
       if (!branch) {
         throw new BadRequestException(
@@ -985,7 +1133,7 @@ export class AuthService {
       where: { id: staffAssignmentId },
       data: {
         role,
-        branchId: branchId || null,
+        branchId: targetBranchId || null,
       },
       include: {
         user: true,
@@ -993,12 +1141,14 @@ export class AuthService {
       },
     });
 
-    if (assignment.role !== role) {
+    const branchChanged =
+      (assignment.branchId ?? null) !== (targetBranchId ?? null);
+    if (assignment.role !== role || branchChanged) {
       await this.jwtService.logoutAll(assignment.userId);
     }
 
     this.logger.log(
-      `Staff updated: id=${staffAssignmentId} role=${role} branch=${branchId || 'none'}`,
+      `Staff updated: id=${staffAssignmentId} role=${role} branch=${targetBranchId || 'none'}`,
     );
 
     return updatedAssignment;
@@ -1046,6 +1196,10 @@ export class AuthService {
   }
 
   private async latestSubscription(organizationId: string) {
+    // Bounded lookups only: fetch the subscription's scalar fields, then the
+    // single usage row for the current period via its unique key. The full
+    // usage history is never loaded (and never part of any response — the
+    // public payload is built exclusively by `subscriptionDto`).
     const subscription = await this.prisma.subscription.findFirst({
       where: { organizationId },
       orderBy: { createdAt: 'desc' },
@@ -1062,13 +1216,21 @@ export class AuthService {
     return subscriptionDto(subscription, usage);
   }
 
-  private async buildAuthResponse(user: any, assignment: any, tokens: any) {
+  private async buildAuthResponse(
+    user: any,
+    assignment: any,
+    tokens: any,
+    subscription?: unknown,
+  ) {
     const org = assignment.organization;
     return {
       tokens,
       requiresBusinessSelection: false,
       user: this.sanitizeUser(user),
-      subscription: await this.latestSubscription(org.id),
+      subscription:
+        subscription !== undefined
+          ? subscription
+          : await this.latestSubscription(org.id),
       organization: {
         id: org.id,
         name: org.name,

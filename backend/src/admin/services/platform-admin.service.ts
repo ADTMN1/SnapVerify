@@ -182,7 +182,7 @@ export class PlatformAdminService {
     });
     if (!existing) throw new NotFoundException('Organization not found');
 
-    return this.prisma.organization.update({
+    const updated = await this.prisma.organization.update({
       where: { id },
       data: {
         ...(data.status ? { status: data.status } : {}),
@@ -191,6 +191,18 @@ export class PlatformAdminService {
           : {}),
       },
     });
+
+    if (data.status && data.status !== 'active') {
+      const assignments = await this.prisma.userBusinessAssignment.findMany({
+        where: { organizationId: id },
+        select: { userId: true },
+      });
+      await this.prisma.refreshToken.deleteMany({
+        where: { userId: { in: assignments.map((a) => a.userId) } },
+      });
+    }
+
+    return updated;
   }
 
   async listUsers(params: ListParams) {
@@ -238,7 +250,7 @@ export class PlatformAdminService {
     const existing = await this.prisma.user.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('User not found');
 
-    if (data.status && data.status !== 'active') {
+    if (data.status !== undefined || data.isPlatformAdmin !== undefined) {
       await this.prisma.refreshToken.deleteMany({ where: { userId: id } });
     }
 
@@ -382,19 +394,22 @@ export class PlatformAdminService {
     return created;
   }
 
-  async updatePlan(id: string, data: {
-    name?: string;
-    price?: number;
-    currency?: string;
-    durationDays?: number | null;
-    durationMonths?: number | null;
-    isLifetime?: boolean;
-    verificationLimit?: number | null;
-    maxUsers?: number | null;
-    maxDevices?: number | null;
-    isActive?: boolean;
-    sortOrder?: number;
-  }) {
+  async updatePlan(
+    id: string,
+    data: {
+      name?: string;
+      price?: number;
+      currency?: string;
+      durationDays?: number | null;
+      durationMonths?: number | null;
+      isLifetime?: boolean;
+      verificationLimit?: number | null;
+      maxUsers?: number | null;
+      maxDevices?: number | null;
+      isActive?: boolean;
+      sortOrder?: number;
+    },
+  ) {
     const existing = await this.prisma.subscriptionPlan.findUnique({
       where: { id },
     });
@@ -416,9 +431,7 @@ export class PlatformAdminService {
             ? data.durationMonths
             : existing.durationMonths,
         isLifetime:
-          data.isLifetime !== undefined
-            ? data.isLifetime
-            : existing.isLifetime,
+          data.isLifetime !== undefined ? data.isLifetime : existing.isLifetime,
       });
     }
 

@@ -91,4 +91,69 @@ class AppLocalizationsAm extends AppLocalizations {
 
   @override
   String get retry => 'እንደገና ሞክር';
+
+  @override
+  String get emailRequired => 'ኢሜይል ያስፈልጋል።';
+
+  @override
+  String get invalidEmail => 'እባክዎ ትክክለኛ የኢሜይል አድራሻ ያስገቡ።';
+
+  @override
+  String get resetCodeSent => 'አካውንቱ ከተገኘ የማስቀረት ኮድ ተላከውነት ተልኳል።';
+
+  @override
+  String get newResetCodeSent => 'አዲስ የማስቀረት ኮድ ተልኳል!';
+
+  @override
+  String get otpRequired => 'የማረጋገጫ ኮድ ያስፈልጋል።';
+
+  @override
+  String get otpSixDigits => 'የማረጋገጫ ኮድ ፲ ቁጥሮች መሆን አለበት።';
+
+  @override
+  String get passwordRequired => 'የይለፍ ቃል ያስፈልጋል።';
+
+  @override
+  String get passwordMinLength => 'የይለፍ ቃል ፰ ቁልፎች ከመጠን በላይ መሆን አለበት።';
+
+  @override
+  String get confirmPasswordRequired => 'እባክዎ የይለፍ ቃልን አረጋግጡ።';
+
+  @override
+  String get passwordsDoNotMatch => 'የይለፍ ቃሎች አይመሳሰሉም።';
+
+  @override
+  String get passwordResetSuccess => 'የይለፍ ቃል በተሳካ ሁኔታ ተቀየረ!';
+
+  @override
+  String get resendCode => 'ኮዱን እንደገና ላክ';
+
+  @override
+  String resendCodeTimer(Object timer) {
+    return 'ኮዱን እንደገና ላክ ($timer)';
+  }
+
+  @override
+  String get forgotPasswordTitle => 'የይለፍ ቃል ረሳችሁ?';
+
+  @override
+  String get resetPasswordTitle => 'የይለፍ ቃል አዲስ ያድርጉ';
+
+  @override
+  String get forgotPasswordSubtitle => 'ኢሜይልዎን ያስገቡ እና የማረጋገጫ ኮድ እንዲልክ ያድርግ';
+
+  @override
+  String get resetPasswordSubtitle => 'የማረጋገጫ ኮዱን እና አዲሱን የይለፍ ቃል ያስገቡ';
+
+  @override
+  String get verificationCodeLabel => 'የማረጋገጫ ኮድ';
+
+  @override
+  String get sendCodeButton => 'ኮድ ላክ';
+
+  @override
+  String get resetPasswordButton => 'የይለፍ ቃል አዲስ ያድርጉ';
+
+  @override
+  String get tryAgainButton => 'እንደገና ሞክር';
 }

@@ -9,6 +9,7 @@ import '../../theme/app_text.dart';
 import '../../theme/app_tokens.dart';
 import '../../ui/ui.dart';
 import '../providers/auth_provider.dart';
+import 'activate_invitation_screen.dart';
 import 'forgot_password_screen.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
@@ -560,6 +561,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                         height: AppTokens.bottomGap,
                                       ),
                                       if (_showBottomLine) _buildBottomLine(),
+                                      if (!_isSignUp) ...[
+                                        const SizedBox(
+                                          height: AppTokens.spaceSm,
+                                        ),
+                                        _buildInvitationLine(),
+                                      ],
                                     ],
                                   ),
                                 ),
@@ -905,6 +912,19 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           );
         },
       ),
+    );
+  }
+
+  Widget _buildInvitationLine() {
+    final l10n = AppLocalizations.of(context)!;
+    return AuthBottomLine(
+      prompt: l10n.receivedInvitation,
+      action: l10n.activateInvitation,
+      onTap: () {
+        Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const ActivateInvitationScreen()),
+        );
+      },
     );
   }
 

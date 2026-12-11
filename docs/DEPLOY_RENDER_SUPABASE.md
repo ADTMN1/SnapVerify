@@ -171,3 +171,83 @@ flutter run --dart-define=APP_ENV=staging
 ```
 
 In debug, startup logs print the selected environment and resolved API URL.
+
+## 8. Backup, restore, and verification drill
+
+Production data lives only in Supabase PostgreSQL. Neither Render nor the app
+can recover it, so backups are an operator responsibility.
+
+### 8.1 What Supabase provides (verify in the dashboard)
+
+Supabase Dashboard → Project → Database → Backups:
+
+- Confirm whether **Point-in-Time Recovery (PITR)** is enabled and record the
+  retention window offered by the current plan (PITR requires a paid plan;
+  the free plan keeps daily backups for a shorter window). Record the plan,
+  retention, and the timestamp of the latest completed backup here once
+  verified — do not assume a retention you have not seen in the dashboard.
+- PITR is the primary recovery mechanism for accidental writes/deletes
+  (restore to a moment before the incident, into a **new** project).
+- Keep the project's direct/session-pooler connection details (§1) available
+  outside the dashboard for the manual dump below.
+
+### 8.2 Manual logical backup (`pg_dump`)
+
+Take a dump before every schema migration and at least monthly. Use a
+`pg_dump` whose major version matches the server (`postgresql@<major>`; check
+with `select version();` against the database). Prefer the **direct**
+connection (port 5432) or the **session pooler** — `pg_dump` does not work
+reliably through the transaction pooler (port 6543).
+
+```bash
+export PGPASSWORD='<direct-connection-password>'   # never commit this
+pg_dump "postgresql://postgres.<ref>:<password>@db.<ref>.supabase.co:5432/postgres" \
+  --format=custom --no-owner --no-privileges \
+  --file="snapverify-$(date +%F-%H%M).dump"
+
+# Integrity + inventory (store the checksum with the backup log, §8.4)
+shasum -a 256 snapverify-*.dump
+pg_restore --list snapverify-*.dump | head -50
+unset PGPASSWORD
+```
+
+Store dumps **encrypted, outside this repository** (the repo `.gitignore`
+excludes `*.dump`/`backups/` as a second line of defence only). A dump
+contains all user/payment data — treat it like a production credential.
+
+### 8.3 Restore drill (quarterly, into a scratch target)
+
+A backup that has never been restored is a hope, not a backup. Quarterly,
+restore the latest dump into a throwaway target — a scratch Supabase project
+or a local PostgreSQL of the same major version — and verify:
+
+```bash
+# Local example (same major version as production)
+docker run --rm -e POSTGRES_PASSWORD=drill -p 55433:5432 postgres:<major>-alpine
+createdb -h localhost -p 55433 -U postgres snapverify_drill
+pg_restore --clean --if-exists --no-owner --no-privileges \
+  -h localhost -p 55433 -U postgres -d snapverify_drill snapverify-<date>.dump
+```
+
+Then confirm, **read-only**:
+
+1. Row counts are sane and match the source approximately, e.g.
+   `select count(*) from users;`, `… from organizations;`,
+   `… from payments;`, `… from subscriptions;`
+2. Migration history is intact:
+   `select migration_name, finished_at from _prisma_migrations order by finished_at desc limit 5;`
+3. The backend boots against the scratch database and `/health` returns 200
+   (point `DATABASE_URL` at the scratch target locally; never at production).
+4. Delete the scratch target and the local dump copy when the drill ends.
+
+### 8.4 Verification log
+
+| Date | Operator | Backup (PITR point / dump file) | SHA-256 | Restore target | Counts & migrations OK | Result / notes |
+|---|---|---|---|---|---|---|
+| YYYY-MM-DD | | | | | | |
+
+Recovery runbook order: (1) stop Render deploys, (2) PITR-restore to a new
+Supabase project if PITR is available, otherwise restore the newest verified
+`pg_dump`, (3) repoint `DATABASE_URL` in Render, (4) verify `/health` and
+row counts, (5) only then resume traffic. Never restore over the production
+project in-place without a verified dump of its current state.

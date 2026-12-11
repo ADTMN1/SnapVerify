@@ -22,23 +22,40 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   int? _hoveredNavIndex;
   bool _planSheetOpen = false;
 
+  /// Tabs that have been activated at least once. Tabs are inserted into the
+  /// [IndexedStack] only after their first activation, so hidden tabs do not
+  /// build — and, crucially, do not fire their initial API requests — during
+  /// app startup. Once activated a tab stays in the stack (state preserved),
+  /// matching the previous IndexedStack behavior.
+  final Set<int> _activatedTabs = <int>{0};
+
+  Widget _tab(int index, Widget child) =>
+      _activatedTabs.contains(index) ? child : const SizedBox.shrink();
+
   @override
   Widget build(BuildContext context) {
-    final authState = ref.watch(authNotifierProvider);
-    final isWaiter = authState.role == UserRole.waiter;
-    final canManage = authState.role.canManage;
+    // Select only the role: token-only auth changes (e.g. silent refresh
+    // rotation) must not rebuild the whole tab shell.
+    final role = ref.watch(authNotifierProvider.select((state) => state.role));
+    final isWaiter = role == UserRole.waiter;
+    final canManage = role.canManage;
     final cameraIdx = isWaiter ? 1 : 2;
+    final historyIdx = isWaiter ? 0 : 1;
+    final accountsIdx = isWaiter ? 2 : 3;
 
     final children = <Widget>[
       if (!isWaiter)
-        HomeTab(
-          onNavigate: _switchTab,
-          onScan: () => _handleCameraTap(cameraIdx),
+        _tab(
+          0,
+          HomeTab(
+            onNavigate: _switchTab,
+            onScan: () => _handleCameraTap(cameraIdx),
+          ),
         ),
-      const HistoryTab(),
-      CameraTab(isActive: _activeTabIndex == cameraIdx),
-      const PaymentAccountManagementScreen(isTab: true),
-      if (canManage) const ManageTab(),
+      _tab(historyIdx, const HistoryTab()),
+      _tab(cameraIdx, CameraTab(isActive: _activeTabIndex == cameraIdx)),
+      _tab(accountsIdx, const PaymentAccountManagementScreen(isTab: true)),
+      if (canManage) _tab(4, const ManageTab()),
     ];
 
     // Reset active tab if it's now out of bounds
@@ -113,6 +130,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     if (closePlanSheet) _dismissPlanSheet();
     setState(() {
       _activeTabIndex = index;
+      _activatedTabs.add(index);
     });
   }
 
