@@ -242,6 +242,72 @@ describe('PaymentService security (Check.et provider)', () => {
     expect(mockPrisma.payment.create).not.toHaveBeenCalled();
   });
 
+  it('threads a total verification deadline into provider probes', async () => {
+    mockPrisma.payment.findFirst.mockResolvedValue(null);
+    mockPrisma.paymentAccount.findMany.mockResolvedValue([registeredAccount]);
+    mockCheckEt.verifyReference.mockResolvedValue(validNormalized());
+    mockPrisma.verificationLog.create.mockResolvedValue({});
+    mockPrisma.payment.create.mockResolvedValue({ id: 'p-new' });
+
+    const before = Date.now();
+    await service.verifyByReference(
+      'FT123',
+      'org-1',
+      'user-1',
+      undefined,
+      'CBE',
+    );
+
+    expect(mockCheckEt.verifyReference).toHaveBeenCalledTimes(1);
+    const deadlineArg = mockCheckEt.verifyReference.mock.calls[0][3];
+    expect(typeof deadlineArg).toBe('number');
+    // Default total budget is 120s from request start.
+    expect(deadlineArg).toBeGreaterThanOrEqual(before + 119_000);
+    expect(deadlineArg).toBeLessThanOrEqual(Date.now() + 120_000);
+  });
+
+  it('skips remaining provider probes once the total deadline passes', async () => {
+    const serviceWithDeadline = await build({
+      VERIFY_TOTAL_DEADLINE_MS: '5000',
+    });
+    mockPrisma.payment.findFirst.mockResolvedValue(null);
+    mockPrisma.paymentAccount.findMany.mockResolvedValue([
+      registeredAccount,
+      {
+        ...registeredAccount,
+        id: 'account-2',
+        accountNumber: '1000999999999',
+        suffix: '9999',
+      },
+    ]);
+    mockPrisma.verificationLog.create.mockResolvedValue({});
+
+    let fakeNow = 1_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    mockCheckEt.verifyReference.mockImplementation(async () => {
+      // First probe consumes far more than the 5s budget, then answers with
+      // a non-matching (but provider-confirmed) result.
+      fakeNow += 60_000;
+      return validNormalized({
+        success: false,
+        receiverAccount: '9999999999',
+        receiver: 'Someone Else',
+        raw: { success: false, exists: true, duplicate: false, message: null },
+      });
+    });
+
+    try {
+      await serviceWithDeadline
+        .verifyByReference('FT123', 'org-1', 'user-1', undefined, 'CBE')
+        .catch(() => null);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    // The second (account-specific) probe must never start.
+    expect(mockCheckEt.verifyReference).toHaveBeenCalledTimes(1);
+  });
+
   it('treats a provider-reported duplicate as a provider duplicate when no local payment exists', async () => {
     mockPrisma.payment.findFirst.mockResolvedValue(null);
     mockPrisma.paymentAccount.findMany.mockResolvedValue([registeredAccount]);
@@ -280,6 +346,7 @@ describe('PaymentService security (Check.et provider)', () => {
       PaymentProvider.CBE,
       'FT123',
       '1000516323381',
+      expect.any(Number),
     );
   });
 });
@@ -907,6 +974,7 @@ describe('PaymentService image verification (Check.et receipt_file + receipt_tex
         bankHint: 'cbe',
         accountNumber: '1000516323381',
       }),
+      expect.any(Number),
     );
   });
 
@@ -925,6 +993,7 @@ describe('PaymentService image verification (Check.et receipt_file + receipt_tex
         bankHint: 'cbe',
         accountNumber: '1000516323381',
       }),
+      expect.any(Number),
     );
   });
 
@@ -960,6 +1029,7 @@ describe('PaymentService image verification (Check.et receipt_file + receipt_tex
         bankHint: 'boa',
         accountNumber: '1234567890',
       }),
+      expect.any(Number),
     );
   });
 
@@ -1057,6 +1127,7 @@ describe('PaymentService image verification (Check.et receipt_file + receipt_tex
         bankHint: 'cbe',
         accountNumber: '1000222222222',
       }),
+      expect.any(Number),
     );
   });
 
@@ -1314,6 +1385,7 @@ describe('receiver matching with canonicalized Ethiopian phone numbers', () => {
       PaymentProvider.TELEBIRR,
       'TB123',
       '0986006897',
+      expect.any(Number),
     );
   });
 

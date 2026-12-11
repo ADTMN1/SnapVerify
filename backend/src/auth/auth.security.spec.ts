@@ -54,10 +54,18 @@ describe('security regression fixes', () => {
     const result = await service.checkInvitation('token-1');
 
     expect(prisma.invitation.deleteMany).toHaveBeenCalledWith({
-      where: { token: 'token-1', status: 'PENDING', expiresAt: { lt: expect.any(Date) } },
+      where: {
+        token: 'token-1',
+        status: 'PENDING',
+        expiresAt: { lt: expect.any(Date) },
+      },
     });
     expect(prisma.invitation.findMany).toHaveBeenCalledWith({
-      where: { token: 'token-1', status: 'PENDING', expiresAt: { gt: expect.any(Date) } },
+      where: {
+        token: 'token-1',
+        status: 'PENDING',
+        expiresAt: { gt: expect.any(Date) },
+      },
       include: { organization: true, branch: true },
     });
     expect(result[0].organizationId).toBe('org-1');
@@ -76,15 +84,26 @@ describe('security regression fixes', () => {
 
   it('rejects login for a suspended user', async () => {
     const prisma = {
-      user: { findFirst: jest.fn().mockResolvedValue({
-        id: 'user-1',
-        status: 'suspended',
-        passwordHash: '$2b$10$hash',
-        userAssignments: [{ status: 'active', organizationId: 'org-1' }],
-      }) },
+      user: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'user-1',
+          status: 'suspended',
+          passwordHash: '$2b$10$hash',
+          userAssignments: [{ status: 'active', organizationId: 'org-1' }],
+        }),
+      },
     };
-    const passwordService = { verify: jest.fn().mockResolvedValue({ valid: true, needsRehash: false }) };
-    const service = new AuthService(prisma as any, {} as any, passwordService as any, {} as any, {} as any, {} as any);
+    const passwordService = {
+      verify: jest.fn().mockResolvedValue({ valid: true, needsRehash: false }),
+    };
+    const service = new AuthService(
+      prisma as any,
+      {} as any,
+      passwordService as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
 
     await expect(service.login('cashier', 'password1')).rejects.toThrow(
       UnauthorizedException,
@@ -142,6 +161,9 @@ describe('security regression fixes', () => {
         }),
         delete: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      organization: {
+        findUnique: jest.fn().mockResolvedValue({ status: 'active' }),
+      },
     };
     const config = { getOrThrow: jest.fn().mockReturnValue('x'.repeat(64)) };
     const jwt = new JwtService({} as any, config as any, prisma as any);
@@ -160,6 +182,7 @@ describe('security regression fixes', () => {
       undefined,
       undefined,
       expect.any(Number),
+      'refresh-1',
     );
   });
 
@@ -188,6 +211,7 @@ describe('security regression fixes', () => {
         update: jest.fn(),
       },
       userBusinessAssignment: { findFirst: jest.fn().mockResolvedValue(null) },
+      refreshToken: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
       activityLog: { create: jest.fn() },
     };
     const adminJwt = { revokeAllTokens: jest.fn() };
@@ -204,14 +228,18 @@ describe('security regression fixes', () => {
 
     await service.changePassword('admin-1', 'old', 'new');
 
-    expect(adminJwt.revokeAllTokens).toHaveBeenCalledWith('admin-1');
+    expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({
+      where: { userId: 'admin-1' },
+    });
   });
 
   it('revokes refresh tokens when a platform user is suspended', async () => {
     const prisma = {
       user: {
         findUnique: jest.fn().mockResolvedValue({ id: 'user-1' }),
-        update: jest.fn().mockResolvedValue({ id: 'user-1', status: 'suspended' }),
+        update: jest
+          .fn()
+          .mockResolvedValue({ id: 'user-1', status: 'suspended' }),
       },
       refreshToken: { deleteMany: jest.fn() },
     };

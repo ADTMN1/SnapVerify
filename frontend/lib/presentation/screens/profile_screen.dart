@@ -16,7 +16,18 @@ import 'notifications_screen.dart';
 import 'subscription_sheet.dart';
 
 Future<void> _openTelegram(BuildContext context) async {
-  const url = 'https://t.me/snapverify';
+  const url = 'https://t.me/snapverifysupport';
+  final launched = await launchUrl(
+    Uri.parse(url),
+    mode: LaunchMode.externalApplication,
+  );
+  if (!launched && context.mounted) {
+    ToastService.showError('Could not open Telegram.');
+  }
+}
+
+Future<void> _openTelegramCommunity(BuildContext context) async {
+  const url = 'https://t.me/+dMIugwiDbONkMTE8';
   final launched = await launchUrl(
     Uri.parse(url),
     mode: LaunchMode.externalApplication,
@@ -892,9 +903,9 @@ class HelpContactScreen extends StatelessWidget {
                         _ContactCard(
                           icon: Icons.groups_rounded,
                           label: 'Community Support',
-                          value: 't.me/snapverify',
+                          value: 'SnapVerify Community',
                           color: AppTokens.ink,
-                          onTap: () => _openTelegram(context),
+                          onTap: () => _openTelegramCommunity(context),
                         ),
                         const SizedBox(height: AppTokens.spaceXl),
                       ],

@@ -14,7 +14,12 @@ import {
   PaymentStatus,
   PaymentProvider,
   PaymentAccount,
+  Role,
 } from '@prisma/client';
+import {
+  assignedBranchScope,
+  branchActivityFilter,
+} from '../auth/branch-scope';
 import { normalizeTransactionId } from './reference-normalizer';
 import {
   computeAccountNumberHash,
@@ -30,6 +35,7 @@ import {
   CHECK_ET_SUPPORTED_PDF_MIMES,
   SNAP_TO_CHECK_ET_BANK,
   checkEtForwardsAccountNumber,
+  resolveVerifyDeadlineBudgetMs,
 } from './check-et/check-et.service';
 
 /**
@@ -475,9 +481,7 @@ export class PaymentService {
    * Accounts that map to an identical upstream request are therefore probed
    * once, while every genuinely distinct request is still executed.
    */
-  private _planAccountProbes(
-    accounts: PaymentAccount[],
-  ): PaymentAccount[] {
+  private _planAccountProbes(accounts: PaymentAccount[]): PaymentAccount[] {
     const seen = new Set<string>();
     const probes: PaymentAccount[] = [];
     for (const account of this._orderAccountsBySpecificity(accounts)) {
@@ -566,7 +570,8 @@ export class PaymentService {
     candidate: unknown,
   ): boolean | null {
     if (candidate === null || candidate === undefined) return null;
-    const parsed = typeof candidate === 'number' ? candidate : Number(candidate);
+    const parsed =
+      typeof candidate === 'number' ? candidate : Number(candidate);
     if (!Number.isFinite(parsed)) return null;
     return Math.abs(Number(existingAmount) - parsed) <= 0.01;
   }
@@ -595,7 +600,10 @@ export class PaymentService {
     },
   ): { ok: boolean; mismatch: boolean; reason: string; matched: string[] } {
     const checks: Array<{ label: string; result: boolean | null }> = [
-      { label: 'amount', result: this._amountMatches(existing?.amount, input.amount) },
+      {
+        label: 'amount',
+        result: this._amountMatches(existing?.amount, input.amount),
+      },
       {
         label: 'provider',
         result: this._bankProviderMatches(
@@ -620,7 +628,10 @@ export class PaymentService {
       });
       checks.push({
         label: 'payer',
-        result: this._identityTextEquals(existing?.senderName, verification.payer),
+        result: this._identityTextEquals(
+          existing?.senderName,
+          verification.payer,
+        ),
       });
       checks.push({
         label: 'receiver',
@@ -660,17 +671,28 @@ export class PaymentService {
   private async _findExistingVerifiedPayment(
     organizationId: string,
     referenceNumber: string,
-    normalizedReference: string | null = normalizeTransactionId(referenceNumber),
+    normalizedReference: string | null = normalizeTransactionId(
+      referenceNumber,
+    ),
+    scopedBranchId?: string | null,
   ): Promise<any | null> {
+    const branchFilter = scopedBranchId
+      ? branchActivityFilter(scopedBranchId, organizationId)
+      : null;
     return this.prisma.payment.findFirst({
       where: {
         organizationId,
         status: PaymentStatus.VERIFIED,
-        OR: [
-          { transactionId: referenceNumber },
-          ...(normalizedReference
-            ? [{ normalizedTransactionId: normalizedReference }]
-            : []),
+        AND: [
+          {
+            OR: [
+              { transactionId: referenceNumber },
+              ...(normalizedReference
+                ? [{ normalizedTransactionId: normalizedReference }]
+                : []),
+            ],
+          },
+          ...(branchFilter ? [branchFilter] : []),
         ],
       },
       orderBy: { createdAt: 'asc' },
@@ -688,13 +710,13 @@ export class PaymentService {
       transactionId: existing.transactionId,
       reference: existing.transactionId,
       paymentDate: existing.paymentDate?.toISOString() ?? null,
-      verifiedAt: (existing.updatedAt ?? existing.createdAt)?.toISOString() ?? null,
+      verifiedAt:
+        (existing.updatedAt ?? existing.createdAt)?.toISOString() ?? null,
       senderName: existing.senderName,
       receiverName: existing.receiverName,
       riskScore: existing.riskScore,
       message:
-        message ??
-        'Previously verified. Showing the original payment record.',
+        message ?? 'Previously verified. Showing the original payment record.',
       raw: null,
     };
   }
@@ -860,7 +882,10 @@ export class PaymentService {
         reason: 'Fresh provider check did not confirm the previous payment.',
         riskScore: 80,
       });
-      return this._recheckFailedResponse(existingPayment, input.referenceNumber);
+      return this._recheckFailedResponse(
+        existingPayment,
+        input.referenceNumber,
+      );
     }
     return this._resolveExistingRecheck(existingPayment, input);
   }
@@ -893,6 +918,21 @@ export class PaymentService {
     return this._maskAccountFields({ ...raw });
   }
 
+  /**
+   * Absolute epoch-ms deadline for one whole verification request, covering
+   * every provider probe and retry. See `resolveVerifyDeadlineBudgetMs` for
+   * the budget rationale (default 120 s, below the Flutter client's 150 s
+   * timeout). Configured via VERIFY_TOTAL_DEADLINE_MS.
+   */
+  private verificationDeadlineMs(): number {
+    return (
+      Date.now() +
+      resolveVerifyDeadlineBudgetMs(
+        this.config.get<string | number>('VERIFY_TOTAL_DEADLINE_MS'),
+      )
+    );
+  }
+
   async verifyByReference(
     referenceNumber: string,
     organizationId: string,
@@ -901,7 +941,12 @@ export class PaymentService {
     provider?: string,
     _extractedSuffix?: string,
     userBranchId?: string | null,
+    callerRole?: string,
   ) {
+    const scopedBranchId = assignedBranchScope({
+      role: callerRole,
+      branchId: userBranchId,
+    });
     // Stage 1: the client-supplied suffix is deliberately ignored. All
     // receiving-account data used for upstream calls and match decisions is
     // derived server-side from the organization's registered accounts.
@@ -914,6 +959,7 @@ export class PaymentService {
       organizationId,
       referenceNumber,
       normalizedReference,
+      scopedBranchId,
     );
 
     if (existingPayment) {
@@ -1035,14 +1081,29 @@ export class PaymentService {
     // several accounts for the same provider.
     const probeAccounts = this._planAccountProbes(candidateAccounts);
 
+    // Total verification deadline: bounds ALL probes + retries so a hanging
+    // provider cannot hold the request (and spend quota) past the client's
+    // own timeout. Each attempt is additionally capped at the remaining
+    // budget inside CheckEtService; probes that have not started by the
+    // deadline are skipped and the existing fail-closed handling below
+    // decides the outcome from whatever evidence was gathered.
+    const deadlineMs = this.verificationDeadlineMs();
+
     // SECURITY: the client-supplied suffix is never sent upstream. Receiving-
     // account evidence comes exclusively from the REGISTERED account rows.
     for (const account of probeAccounts) {
+      if (Date.now() >= deadlineMs) {
+        this.logger.warn(
+          '[verifyByReference] verification deadline exceeded — skipping remaining provider probes',
+        );
+        break;
+      }
       try {
         const verification = await this.checkEt.verifyReference(
           account.provider,
           normalizedReference ?? referenceNumber,
           account.accountNumber,
+          deadlineMs,
         );
         hadAnyApiSuccess = true;
 
@@ -1062,7 +1123,8 @@ export class PaymentService {
             organizationId,
             userId,
             action: PROVIDER_DUPLICATE_ACTION,
-            reason: 'Provider reported a duplicate with no local verified payment.',
+            reason:
+              'Provider reported a duplicate with no local verified payment.',
             riskScore: 80,
           });
           return this._providerDuplicateResponse(referenceNumber, verification);
@@ -1141,11 +1203,11 @@ export class PaymentService {
           organizationId,
           userId,
           {
-        method: 'REFERENCE',
-        transactionId: referenceNumber,
-        amount: suppliedAmount,
-        provider,
-      },
+            method: 'REFERENCE',
+            transactionId: referenceNumber,
+            amount: suppliedAmount,
+            provider,
+          },
           null,
         );
       }
@@ -1223,6 +1285,7 @@ export class PaymentService {
           organizationId,
           providerConfirmedTransactionId,
           providerNormalized,
+          scopedBranchId,
         );
         if (
           providerExisting &&
@@ -1326,8 +1389,7 @@ export class PaymentService {
       if (branchBanks.size > 0) {
         requiring = requiring.filter(
           (r) =>
-            r.account.branchId === userBranchId ||
-            !branchBanks.has(r.bankHint),
+            r.account.branchId === userBranchId || !branchBanks.has(r.bankHint),
         );
       }
     }
@@ -1467,7 +1529,12 @@ export class PaymentService {
     userId: string,
     receiptText?: string,
     userBranchId?: string | null,
+    callerRole?: string,
   ) {
+    const scopedBranchId = assignedBranchScope({
+      role: callerRole,
+      branchId: userBranchId,
+    });
     let paymentAccounts = await this.prisma.paymentAccount.findMany({
       where: { organizationId, isActive: true },
     });
@@ -1503,19 +1570,24 @@ export class PaymentService {
       );
     }
 
-    const { bankHint, accountNumber } =
-      this._resolveReceiptVerificationParams(paymentAccounts, userBranchId);
+    const { bankHint, accountNumber } = this._resolveReceiptVerificationParams(
+      paymentAccounts,
+      userBranchId,
+    );
 
     let verification: NormalizedVerification | null = null;
     try {
-      verification = await this.checkEt.verifyReceiptFile({
-        file: imageBuffer,
-        filename: isPdf ? 'receipt.pdf' : 'capture.jpg',
-        contentType: normalizedMime || 'image/jpeg',
-        receiptText: receiptText?.slice(0, 50_000),
-        ...(bankHint ? { bankHint } : {}),
-        ...(accountNumber ? { accountNumber } : {}),
-      });
+      verification = await this.checkEt.verifyReceiptFile(
+        {
+          file: imageBuffer,
+          filename: isPdf ? 'receipt.pdf' : 'capture.jpg',
+          contentType: normalizedMime || 'image/jpeg',
+          receiptText: receiptText?.slice(0, 50_000),
+          ...(bankHint ? { bankHint } : {}),
+          ...(accountNumber ? { accountNumber } : {}),
+        },
+        this.verificationDeadlineMs(),
+      );
     } catch (e: any) {
       if (e instanceof ProviderError) {
         const failClosed = this._handleProviderError(e, 'verifyByImage');
@@ -1550,6 +1622,7 @@ export class PaymentService {
           organizationId,
           providerReference!,
           verificationNormalized,
+          scopedBranchId,
         )
       : null;
     const parsedVerificationAmount =
@@ -1901,7 +1974,8 @@ export class PaymentService {
       transactionId: payment.transactionId,
       reference: payment.transactionId,
       paymentDate: payment.paymentDate?.toISOString() ?? null,
-      verifiedAt: (payment.updatedAt ?? payment.createdAt)?.toISOString() ?? null,
+      verifiedAt:
+        (payment.updatedAt ?? payment.createdAt)?.toISOString() ?? null,
       senderName: payment.senderName,
       receiverName: payment.receiverName,
       riskScore: verified ? 0 : 80,
@@ -1919,9 +1993,16 @@ export class PaymentService {
     organizationId: string,
     userId?: string,
     role?: string,
+    branchId?: string | null,
   ) {
-    const where: any = { organizationId };
-    if (role !== 'OWNER' && role !== 'MANAGER' && userId) {
+    const scopedBranchId = assignedBranchScope({ role, branchId });
+    const where: any = {
+      organizationId,
+      ...(scopedBranchId
+        ? branchActivityFilter(scopedBranchId, organizationId)
+        : {}),
+    };
+    if (role !== Role.OWNER && role !== Role.MANAGER && userId) {
       where.userId = userId;
     }
 

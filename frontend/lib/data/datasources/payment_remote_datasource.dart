@@ -11,12 +11,14 @@ import '../../domain/entities/payment_account.dart';
 class PaymentRemoteDatasource {
   final http.Client client;
 
-  // The backend retries a slow provider up to 3 times, so its worst-case
-  // response time is 3 × CHECK_ET_TIMEOUT_MS + backoff (~138s at the 45s
-  // default, ~363s at the 120s maximum). The client must stay above that
-  // worst case or it gives up while the backend is still legitimately working.
+  // Backend budget: PaymentService enforces a TOTAL verification deadline
+  // across all provider probes and retries (VERIFY_TOTAL_DEADLINE_MS,
+  // default 120 s; each provider attempt is capped at the remaining budget
+  // inside CheckEtService). The client timeout must stay ABOVE that total
+  // deadline plus headroom for the final DB write, or it gives up while the
+  // backend is still legitimately working — hence the 150 s fallback.
   //
-  // Override when raising the backend timeout, e.g.:
+  // Override when raising the backend deadline, e.g.:
   //   --dart-define=VERIFY_TIMEOUT_SECONDS=370
   static final Duration _timeout = Duration(seconds: _verifyTimeoutSeconds);
 
@@ -308,9 +310,9 @@ class PaymentRemoteDatasource {
           ? msg.join(', ')
           : (msg?.toString() ?? 'HTTP ${response.statusCode}');
     } catch (_) {
-      errorMsg = 'HTTP ${response.statusCode}: ${response.body}';
+      errorMsg = 'HTTP ${response.statusCode}';
     }
-    debugPrint('[PaymentDS] error: $errorMsg');
+    debugPrint('[PaymentDS] error: HTTP ${response.statusCode}');
 
     // Provider detection/configuration errors are never "invalid receipt".
     if (statusCode == 'PAYMENT_PROVIDER_UNDETECTED' ||

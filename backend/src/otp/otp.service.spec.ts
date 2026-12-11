@@ -49,7 +49,7 @@ describe('OtpService (email)', () => {
       prisma.emailOtp.findFirst.mockResolvedValue(null);
       prisma.emailOtp.count.mockResolvedValue(0);
       prisma.emailOtp.deleteMany.mockResolvedValue({ count: 0 });
-      prisma.emailOtp.create.mockResolvedValue({});
+      prisma.emailOtp.create.mockResolvedValue({ id: 'otp-new' });
 
       await service.generateOtp(EMAIL, OTP_PURPOSES.REGISTER);
 
@@ -90,11 +90,11 @@ describe('OtpService (email)', () => {
       expect(prisma.emailOtp.create).not.toHaveBeenCalled();
     });
 
-    it('invalidates older unconsumed codes (single active code)', async () => {
+    it('invalidates older unconsumed codes only after successful delivery', async () => {
       prisma.emailOtp.findFirst.mockResolvedValue(null);
       prisma.emailOtp.count.mockResolvedValue(0);
       prisma.emailOtp.deleteMany.mockResolvedValue({ count: 1 });
-      prisma.emailOtp.create.mockResolvedValue({});
+      prisma.emailOtp.create.mockResolvedValue({ id: 'otp-new' });
 
       await service.generateOtp(EMAIL, OTP_PURPOSES.PASSWORD_RESET);
 
@@ -103,8 +103,45 @@ describe('OtpService (email)', () => {
           email: EMAIL.toLowerCase(),
           purpose: 'password_reset',
           consumedAt: null,
+          id: { not: 'otp-new' },
         },
       });
+    });
+
+    it('preserves the previous valid OTP when replacement delivery fails', async () => {
+      prisma.emailOtp.findFirst.mockResolvedValue(null);
+      prisma.emailOtp.count.mockResolvedValue(0);
+      prisma.emailOtp.deleteMany.mockResolvedValue({ count: 0 });
+      prisma.emailOtp.create.mockResolvedValue({ id: 'otp-new' });
+      prisma.emailOtp.updateMany.mockResolvedValue({ count: 1 });
+      emailService.sendOtpEmail.mockRejectedValue(new Error('brevo down'));
+
+      await expect(
+        service.generateOtp(EMAIL, OTP_PURPOSES.REGISTER),
+      ).rejects.toThrow('brevo down');
+
+      // Previous code NOT invalidated...
+      expect(prisma.emailOtp.deleteMany).not.toHaveBeenCalled();
+      // ...and the undelivered replacement is consumed so it can never be
+      // used or shadow the previous code. The row is retained, so it still
+      // counts toward cooldown / per-window send limits.
+      expect(prisma.emailOtp.updateMany).toHaveBeenCalledWith({
+        where: { id: 'otp-new', consumedAt: null },
+        data: { consumedAt: expect.any(Date) },
+      });
+    });
+
+    it('does not count a failed delivery as delivered (error propagates)', async () => {
+      prisma.emailOtp.findFirst.mockResolvedValue(null);
+      prisma.emailOtp.count.mockResolvedValue(0);
+      prisma.emailOtp.create.mockResolvedValue({ id: 'otp-new' });
+      prisma.emailOtp.updateMany.mockResolvedValue({ count: 1 });
+      emailService.sendOtpEmail.mockRejectedValue(new Error('timeout'));
+
+      await expect(
+        service.generateOtp(EMAIL, OTP_PURPOSES.REGISTER),
+      ).rejects.toThrow('timeout');
+      expect(prisma.emailOtp.deleteMany).not.toHaveBeenCalled();
     });
   });
 
@@ -188,6 +225,87 @@ describe('OtpService (email)', () => {
           where: expect.objectContaining({ email: 'owner@example.com' }),
         }),
       );
+    });
+  });
+
+  describe('generateOtpInBackground', () => {
+    const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    beforeEach(() => {
+      prisma.emailOtp.findFirst.mockResolvedValue(null);
+      prisma.emailOtp.count.mockResolvedValue(0);
+      prisma.emailOtp.deleteMany.mockResolvedValue({ count: 0 });
+      prisma.emailOtp.create.mockResolvedValue({ id: 'otp-new' });
+      prisma.emailOtp.updateMany.mockResolvedValue({ count: 1 });
+    });
+
+    it('persists the OTP and sends the email without blocking the caller', async () => {
+      let releaseEmail: (() => void) | undefined;
+      const emailGate = new Promise<void>((resolve) => {
+        releaseEmail = resolve;
+      });
+      emailService.sendOtpEmail.mockImplementation(() => emailGate);
+
+      service.generateOtpInBackground(EMAIL, OTP_PURPOSES.REGISTER);
+      await flush();
+
+      // The OTP row is created even though the email is still in flight.
+      expect(prisma.emailOtp.create).toHaveBeenCalled();
+      expect(emailService.sendOtpEmail).toHaveBeenCalled();
+      releaseEmail!();
+      await flush();
+    });
+
+    it('logs delivery failures instead of dropping them silently', async () => {
+      const errorSpy = jest
+        .spyOn(
+          (service as unknown as { logger: { error: jest.Mock } }).logger,
+          'error',
+        )
+        .mockImplementation(() => undefined);
+      emailService.sendOtpEmail.mockRejectedValue(new Error('brevo down'));
+
+      service.generateOtpInBackground(EMAIL, OTP_PURPOSES.REGISTER);
+      await flush();
+      await flush();
+
+      expect(prisma.emailOtp.create).toHaveBeenCalled();
+      expect(errorSpy).toHaveBeenCalled();
+      errorSpy.mockRestore();
+    });
+
+    it('single-flights duplicate dispatches for the same email + purpose', async () => {
+      let releaseEmail: (() => void) | undefined;
+      const emailGate = new Promise<void>((resolve) => {
+        releaseEmail = resolve;
+      });
+      emailService.sendOtpEmail.mockImplementation(() => emailGate);
+
+      service.generateOtpInBackground(EMAIL, OTP_PURPOSES.REGISTER);
+      service.generateOtpInBackground(EMAIL, OTP_PURPOSES.REGISTER);
+      await flush();
+
+      expect(prisma.emailOtp.create).toHaveBeenCalledTimes(1);
+      releaseEmail!();
+      await flush();
+    });
+
+    it('releases the single-flight lock after a delivery failure', async () => {
+      emailService.sendOtpEmail
+        .mockRejectedValueOnce(new Error('brevo down'))
+        .mockResolvedValueOnce(undefined);
+
+      service.generateOtpInBackground(EMAIL, OTP_PURPOSES.REGISTER);
+      await flush();
+      await flush();
+
+      // Lock released even though delivery failed: a retry proceeds.
+      service.generateOtpInBackground(EMAIL, OTP_PURPOSES.REGISTER);
+      await flush();
+      await flush();
+
+      expect(prisma.emailOtp.create).toHaveBeenCalledTimes(2);
+      expect(emailService.sendOtpEmail).toHaveBeenCalledTimes(2);
     });
   });
 });

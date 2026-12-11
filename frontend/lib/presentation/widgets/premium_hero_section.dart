@@ -12,6 +12,11 @@ class PremiumHeroSection extends StatefulWidget {
   final Duration transitionDuration;
   final Duration imageDuration;
 
+  /// When false, the auto-scroll timer and the looping scale animation are
+  /// paused (used when the owning screen/tab is hidden, e.g. inside an
+  /// IndexedStack). Defaults to true for standalone use.
+  final bool autoPlay;
+
   const PremiumHeroSection({
     super.key,
     required this.imageAssets,
@@ -26,6 +31,7 @@ class PremiumHeroSection extends StatefulWidget {
     this.imageDuration = const Duration(
       milliseconds: AppTokens.motionHeroImage,
     ),
+    this.autoPlay = true,
   });
 
   @override
@@ -35,7 +41,7 @@ class PremiumHeroSection extends StatefulWidget {
 class _PremiumHeroSectionState extends State<PremiumHeroSection>
     with TickerProviderStateMixin {
   late PageController _pageController;
-  late Timer _autoScrollTimer;
+  Timer? _autoScrollTimer;
   int _currentPage = 0;
   late AnimationController _scaleController;
   late AnimationController _fadeController;
@@ -68,12 +74,28 @@ class _PremiumHeroSectionState extends State<PremiumHeroSection>
       ),
     );
 
-    _startAutoScroll();
-    _scaleController.repeat(reverse: true);
+    if (widget.autoPlay) {
+      _startAutoScroll();
+      _scaleController.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void didUpdateWidget(PremiumHeroSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.autoPlay == widget.autoPlay) return;
+    if (widget.autoPlay) {
+      _startAutoScroll();
+      _scaleController.repeat(reverse: true);
+    } else {
+      _autoScrollTimer?.cancel();
+      _scaleController.stop();
+    }
   }
 
   void _startAutoScroll() {
     if (widget.imageAssets.isEmpty) return;
+    _autoScrollTimer?.cancel();
 
     _autoScrollTimer = Timer.periodic(widget.imageDuration, (timer) {
       if (_currentPage < widget.imageAssets.length - 1) {
@@ -92,7 +114,7 @@ class _PremiumHeroSectionState extends State<PremiumHeroSection>
 
   @override
   void dispose() {
-    _autoScrollTimer.cancel();
+    _autoScrollTimer?.cancel();
     _pageController.dispose();
     _scaleController.dispose();
     _fadeController.dispose();

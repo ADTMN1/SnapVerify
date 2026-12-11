@@ -332,11 +332,17 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
   // ── Session restore on app start ─────────────────────────────────────────
 
-  /// Upper bound on the whole restore (secure-storage read + token refresh +
-  /// `/auth/me`). Startup must never wait on an unreachable backend: without
-  /// this cap a stored session plus a dead server left the app on a blank
-  /// screen for the full HTTP timeout (30s per call, twice).
-  static const Duration _restoreTimeout = Duration(seconds: 8);
+  /// Soft deadline for a single restore attempt. The request is NOT abandoned
+  /// when it elapses: the UI switches to a reconnect state and the in-flight
+  /// validation keeps running, then its (possibly slow but valid) result is
+  /// adopted. This prevents a slow backend from being mistaken for an invalid
+  /// session. The HTTP datasource enforces its own 30s request timeout.
+  @visibleForTesting
+  static Duration restoreSoftTimeout = const Duration(seconds: 12);
+
+  /// Total budget before a stored session is surfaced as `reconnecting`.
+  /// Transient failures are retried within this window.
+  static const Duration _restoreTotalBudget = Duration(seconds: 25);
 
   Future<void>? _restoreInFlight;
   int _sessionGeneration = 0;
@@ -355,31 +361,72 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   Future<void> _restoreSessionOnce() async {
+    final deadline = DateTime.now().add(_restoreTotalBudget);
+
     for (var attempt = 0; attempt < 3; attempt++) {
+      final generation = _sessionGeneration;
+      final validation = _restoreStoredSession();
+
       try {
-        final restored = await _restoreStoredSession().timeout(_restoreTimeout);
+        final restored = await validation.timeout(restoreSoftTimeout);
+        if (generation != _sessionGeneration) return;
         state = restored ?? AuthState.unauthenticated;
         return;
       } on TimeoutException {
-        debugPrint('[Auth] session restore attempt ${attempt + 1} timed out');
+        debugPrint(
+          '[Auth] session restore attempt ${attempt + 1} is still pending — '
+          'keeping the stored session and continuing to wait',
+        );
+        if (generation != _sessionGeneration) return;
+        if (state.status != AuthStatus.authenticated) {
+          state = const AuthState(status: AuthStatus.reconnecting);
+        }
+        // Do not abandon a slow but valid response: adopt it when it finishes
+        // as long as the session was not replaced/cleared in the meantime.
+        unawaited(
+          validation
+              .then((restored) {
+                if (generation == _sessionGeneration && restored != null) {
+                  state = restored;
+                }
+              })
+              .catchError((Object _) {
+                // The error path is handled by a subsequent retry.
+              }),
+        );
+        return;
       } catch (e) {
-        if (!_isTransientError(e)) {
-          debugPrint('[Auth] session restore rejected: $e');
+        if (generation != _sessionGeneration) return;
+        if (_isSessionRejected(e)) {
+          debugPrint('[Auth] session restore rejected by server: $e');
           _sessionGeneration++;
           await _repo.clearTokens();
           state = AuthState.unauthenticated;
+          return;
+        }
+        if (!_isTransientError(e)) {
+          // Unexpected, but not an auth rejection: keep the stored session so
+          // a temporary server problem cannot sign the user out.
+          debugPrint('[Auth] session restore failed — keeping session: $e');
+          state = const AuthState(status: AuthStatus.reconnecting);
           return;
         }
         debugPrint(
           '[Auth] session restore attempt ${attempt + 1} failed (transient): $e',
         );
       }
-      if (attempt < 2) {
-        await Future<void>.delayed(Duration(seconds: 2 * (attempt + 1)));
+
+      final remaining = deadline.difference(DateTime.now());
+      if (attempt < 2 && remaining > Duration.zero) {
+        final backoff = Duration(seconds: 1 << attempt);
+        await Future<void>.delayed(backoff < remaining ? backoff : remaining);
+      } else {
+        break;
       }
     }
-    // Connectivity failed, but the stored session is still intact. Keep it
-    // and let the user retry instead of forcing them to re-enter credentials.
+
+    // Connectivity failed, but the stored session is still intact. Keep it and
+    // let the user retry instead of forcing them to re-enter credentials.
     state = const AuthState(status: AuthStatus.reconnecting);
   }
 
@@ -439,6 +486,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
     String? organizationId,
     bool rememberMe = true,
   }) async {
+    // A new explicit login supersedes any in-flight session restore: bump the
+    // generation so a late restore response can never overwrite this login
+    // (including its business-selection state).
+    _sessionGeneration++;
     state = state.copyWith(status: AuthStatus.loading, errorMessage: null);
     try {
       // Persist tokens only when "Remember me" is checked.
@@ -516,6 +567,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
   // ── Select Business (for multi-org users) ─────────────────────────────────
 
   Future<void> selectBusiness(String organizationId) async {
+    // Business selection is a newer session decision than any restore that
+    // may still be in flight; invalidate it before applying the outcome.
+    _sessionGeneration++;
     final selectionToken = state.pendingSelectionToken;
     if (selectionToken == null || selectionToken.isEmpty) {
       state = state.copyWith(
@@ -546,6 +600,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
   // ── In-app: Switch to another existing organization ───────────────────────
 
   Future<void> switchBusiness(String organizationId) async {
+    _sessionGeneration++;
     if (state.tokens == null) {
       state = state.copyWith(
         status: AuthStatus.error,
@@ -657,6 +712,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     required String email,
     required String otpCode,
   }) async {
+    _sessionGeneration++;
     state = state.copyWith(status: AuthStatus.loading, errorMessage: null);
     try {
       final data = await _repo.verifyEmail(email: email, otpCode: otpCode);
@@ -709,19 +765,20 @@ class AuthNotifier extends StateNotifier<AuthState> {
   // ── Silent token refresh (called by API layer when a 401 is received) ────
 
   Future<AuthTokens?> silentRefresh() async {
+    final generationAtStart = _sessionGeneration;
     final pending = _refreshInFlight;
     if (pending != null) {
       try {
         return await pending;
       } catch (e) {
-        return _handleRefreshError(e);
+        return _handleRefreshError(e, generationAtStart);
       }
     }
 
     try {
       return await _refreshTokensSingleFlight();
     } catch (e) {
-      return _handleRefreshError(e);
+      return _handleRefreshError(e, generationAtStart);
     }
   }
 
@@ -740,17 +797,32 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
-  Future<AuthTokens?> _handleRefreshError(Object e) async {
+  Future<AuthTokens?> _handleRefreshError(
+    Object e,
+    int generationAtStart,
+  ) async {
+    if (generationAtStart != _sessionGeneration) {
+      // A newer login/selection/logout superseded the session this refresh
+      // belonged to — its failure must not clear the newer session's tokens.
+      debugPrint('[Auth] refresh error discarded — session changed: $e');
+      return null;
+    }
     if (_isTransientError(e)) {
       debugPrint(
         '[Auth] silent refresh failed (transient), keeping session: $e',
       );
       return null;
     }
-    debugPrint('[Auth] silent refresh rejected, clearing session: $e');
-    _sessionGeneration++;
-    await _repo.clearTokens();
-    state = AuthState.unauthenticated;
+    if (_isSessionRejected(e)) {
+      debugPrint('[Auth] silent refresh rejected, clearing session: $e');
+      _sessionGeneration++;
+      await _repo.clearTokens();
+      state = AuthState.unauthenticated;
+      return null;
+    }
+    // Unknown, non-auth failure (e.g. parsing/network shapes the server did
+    // not explicitly reject): keep the stored session, mirroring restore.
+    debugPrint('[Auth] silent refresh failed — keeping session: $e');
     return null;
   }
 
@@ -978,6 +1050,15 @@ class AuthNotifier extends StateNotifier<AuthState> {
       debugPrint('[Auth] Subscription refresh failed: $e');
       return state.subscription;
     }
+  }
+
+  /// True only when the server explicitly rejects the stored session (the
+  /// access/refresh token or assignment is no longer valid). Everything else
+  /// is treated as recoverable so a slow or unhealthy backend never signs the
+  /// user out by accident.
+  bool _isSessionRejected(Object e) {
+    if (e is! ApiException) return false;
+    return e.statusCode == 401 || e.statusCode == 403;
   }
 
   /// Network loss, DNS failures, timeouts and server errors are recoverable:

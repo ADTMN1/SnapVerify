@@ -83,6 +83,11 @@ services:
         sync: false
       - key: CHECK_ET_TIMEOUT_MS
         value: "45000"
+      # Total budget for one verification request across all provider probes
+      # and retries. Must stay below the Flutter client's 150 s verify
+      # timeout (see payment_remote_datasource.dart).
+      - key: VERIFY_TOTAL_DEADLINE_MS
+        value: "120000"
 
       # ── Required admin-console JWT secrets (distinct, >= 32 chars) ───────
       - key: JWT_ADMIN_ACCESS_SECRET

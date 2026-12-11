@@ -245,6 +245,54 @@ void main() {
       expect(response.statusCode, 401);
       expect(requestCount, 1);
     });
+
+    test('does not double-finalize a request when sending', () async {
+      var finalizeCount = 0;
+      final inner = _MockClient((request) async {
+        await request.finalize().toBytes();
+        finalizeCount++;
+        return http.StreamedResponse(Stream.empty(), 200);
+      });
+      final client = RefreshingHttpClient(
+        inner: inner,
+        onRefresh: () async => 'new-token',
+      );
+
+      final response = await client.post(
+        Uri.parse('https://api.example.com/auth/login'),
+        headers: {'Content-Type': 'application/json'},
+        body: '{"email":"nati@gmail.com","password":"secret"}',
+      );
+
+      expect(response.statusCode, 200);
+      expect(finalizeCount, 1);
+    });
+
+    test('preserves request body across the 401 retry', () async {
+      final bodies = <String>[];
+      final inner = _MockClient((request) async {
+        final bytes = await request.finalize().toBytes();
+        bodies.add(utf8.decode(bytes));
+        if (bodies.length == 1) {
+          return http.StreamedResponse(Stream.empty(), 401);
+        }
+        return http.StreamedResponse(Stream.empty(), 200);
+      });
+      final client = RefreshingHttpClient(
+        inner: inner,
+        onRefresh: () async => 'new-token',
+      );
+      const body = '{"email":"nati@gmail.com","password":"secret"}';
+
+      final response = await client.post(
+        Uri.parse('https://api.example.com/auth/login'),
+        headers: {'Content-Type': 'application/json'},
+        body: body,
+      );
+
+      expect(response.statusCode, 200);
+      expect(bodies, [body, body]);
+    });
   });
 }
 

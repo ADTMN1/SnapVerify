@@ -38,8 +38,15 @@ describe('AdminJwtService — dedicated secrets', () => {
     prisma = {
       refreshToken: {
         findMany: jest.fn().mockResolvedValue([]),
-        create: jest.fn().mockResolvedValue({}),
+        create: jest
+          .fn()
+          .mockImplementation(({ data }) =>
+            Promise.resolve({ id: 'session-1', ...data }),
+          ),
         findUnique: jest.fn().mockResolvedValue(null),
+        update: jest
+          .fn()
+          .mockImplementation(({ where }) => Promise.resolve({ id: where.id })),
         delete: jest.fn().mockResolvedValue({}),
         deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
@@ -100,9 +107,9 @@ describe('AdminJwtService — dedicated secrets', () => {
     const result = await service.refreshTokens(refreshToken);
 
     expect(result.accessToken).toBe('admin-access-token');
-    expect(prisma.refreshToken.delete).toHaveBeenCalledWith({
-      where: { id: 'rt-1' },
-    });
+    expect(prisma.refreshToken.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'rt-1' } }),
+    );
   });
 
   it('rejects application refresh tokens', async () => {
@@ -152,11 +159,11 @@ describe('AdminJwtService — dedicated secrets', () => {
 
     await service.refreshTokens('admin-refresh-token');
 
-    const calls = prisma.refreshToken.create.mock.calls as Array<
+    const calls = prisma.refreshToken.update.mock.calls as Array<
       [{ data: { expiresAt: Date } }]
     >;
-    const createData = calls[0][0].data;
-    const ttl = createData.expiresAt.getTime() - Date.now();
+    const updateData = calls[0][0].data;
+    const ttl = updateData.expiresAt.getTime() - Date.now();
     expect(ttl).toBeLessThanOrEqual(remaining);
     expect(ttl).toBeGreaterThan(remaining - 5_000);
   });
@@ -180,7 +187,7 @@ describe('AdminJwtService — dedicated secrets', () => {
     await expect(
       service.refreshTokens('admin-refresh-token'),
     ).rejects.toBeInstanceOf(UnauthorizedException);
-    expect(prisma.refreshToken.delete).toHaveBeenCalledWith({
+    expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({
       where: { id: 'rt-4' },
     });
     expect(prisma.refreshToken.create).not.toHaveBeenCalled();

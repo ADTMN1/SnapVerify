@@ -91,4 +91,72 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get retry => 'Retry';
+
+  @override
+  String get emailRequired => 'Email is required.';
+
+  @override
+  String get invalidEmail => 'Please enter a valid email address.';
+
+  @override
+  String get resetCodeSent =>
+      'If the account exists, a reset code has been sent.';
+
+  @override
+  String get newResetCodeSent => 'New reset code sent!';
+
+  @override
+  String get otpRequired => 'Verification code is required.';
+
+  @override
+  String get otpSixDigits => 'Verification code must be 6 digits.';
+
+  @override
+  String get passwordRequired => 'Password is required.';
+
+  @override
+  String get passwordMinLength => 'Password must be at least 8 characters.';
+
+  @override
+  String get confirmPasswordRequired => 'Please confirm your password.';
+
+  @override
+  String get passwordsDoNotMatch => 'Passwords do not match.';
+
+  @override
+  String get passwordResetSuccess => 'Password reset successfully!';
+
+  @override
+  String get resendCode => 'Resend code';
+
+  @override
+  String resendCodeTimer(Object timer) {
+    return 'Resend code ($timer)';
+  }
+
+  @override
+  String get forgotPasswordTitle => 'Forgot Password';
+
+  @override
+  String get resetPasswordTitle => 'Reset Password';
+
+  @override
+  String get forgotPasswordSubtitle =>
+      'Enter your email and we\'ll send you a verification code';
+
+  @override
+  String get resetPasswordSubtitle =>
+      'Enter the verification code and your new password';
+
+  @override
+  String get verificationCodeLabel => 'Verification code';
+
+  @override
+  String get sendCodeButton => 'Send Code';
+
+  @override
+  String get resetPasswordButton => 'Reset Password';
+
+  @override
+  String get tryAgainButton => 'Try Again';
 }

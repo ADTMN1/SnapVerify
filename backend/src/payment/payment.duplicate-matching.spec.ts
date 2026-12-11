@@ -174,7 +174,7 @@ describe('Stage 1 — database duplicate protection (unit)', () => {
     // preserved verbatim; no destructive rewriting of client data)
     const dupCheck = mockPrisma.payment.findFirst.mock.calls[0][0];
     expect(dupCheck.where.status).toBe(PaymentStatus.VERIFIED);
-    expect(dupCheck.where.OR).toEqual(
+    expect(dupCheck.where.AND[0].OR).toEqual(
       expect.arrayContaining([
         { normalizedTransactionId: 'ft 1234-5678' },
         { transactionId: '  ft 1234-5678 ' },

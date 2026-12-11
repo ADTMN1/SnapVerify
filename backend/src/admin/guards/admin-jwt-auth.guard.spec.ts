@@ -38,11 +38,20 @@ function makeUser(overrides: Record<string, unknown> = {}) {
 
 describe('AdminJwtAuthGuard — session validation', () => {
   const jwt = new JwtService();
-  let prisma: { user: { findUnique: jest.Mock } };
+  let prisma: {
+    user: { findUnique: jest.Mock };
+    refreshToken: { findUnique: jest.Mock };
+  };
 
   beforeEach(() => {
     prisma = {
       user: { findUnique: jest.fn().mockResolvedValue(makeUser()) },
+      refreshToken: {
+        findUnique: jest.fn().mockResolvedValue({
+          organizationId: 'admin',
+          expiresAt: new Date(Date.now() + 60_000),
+        }),
+      },
     };
   });
 
@@ -53,7 +62,12 @@ describe('AdminJwtAuthGuard — session validation', () => {
   it('accepts a token signed with the dedicated admin access secret', async () => {
     const guard = makeGuard();
     const token = jwt.sign(
-      { sub: 'admin-1', email: 'admin@example.com', role: 'SUPER_ADMIN' },
+      {
+        sub: 'admin-1',
+        email: 'admin@example.com',
+        role: 'SUPER_ADMIN',
+        sid: 'session-1',
+      },
       { secret: ADMIN_ACCESS_SECRET, expiresIn: '15m' },
     );
     const request: Record<string, unknown> = {};
@@ -68,6 +82,24 @@ describe('AdminJwtAuthGuard — session validation', () => {
         role: 'SUPER_ADMIN',
       }),
     );
+  });
+
+  it('rejects a token whose session was revoked', async () => {
+    prisma.refreshToken.findUnique.mockResolvedValueOnce(null);
+    const token = jwt.sign(
+      {
+        sub: 'admin-1',
+        email: 'admin@example.com',
+        role: 'SUPER_ADMIN',
+        sid: 'session-1',
+      },
+      { secret: ADMIN_ACCESS_SECRET, expiresIn: '15m' },
+    );
+
+    await expect(
+      makeGuard().canActivate(makeContext(token)),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(prisma.user.findUnique).not.toHaveBeenCalled();
   });
 
   it('rejects a token signed with the application access secret', async () => {
@@ -87,7 +119,12 @@ describe('AdminJwtAuthGuard — session validation', () => {
       makeUser({ isPlatformAdmin: false, userAssignments: [] }),
     );
     const token = jwt.sign(
-      { sub: 'admin-1', email: 'admin@example.com', role: 'SUPER_ADMIN' },
+      {
+        sub: 'admin-1',
+        email: 'admin@example.com',
+        role: 'SUPER_ADMIN',
+        sid: 'session-1',
+      },
       { secret: ADMIN_ACCESS_SECRET, expiresIn: '15m' },
     );
 
@@ -104,7 +141,12 @@ describe('AdminJwtAuthGuard — session validation', () => {
       }),
     );
     const token = jwt.sign(
-      { sub: 'admin-1', email: 'admin@example.com', role: 'SUPER_ADMIN' },
+      {
+        sub: 'admin-1',
+        email: 'admin@example.com',
+        role: 'SUPER_ADMIN',
+        sid: 'session-1',
+      },
       { secret: ADMIN_ACCESS_SECRET, expiresIn: '15m' },
     );
     const request: Record<string, unknown> = {};
@@ -122,7 +164,12 @@ describe('AdminJwtAuthGuard — session validation', () => {
       makeUser({ status: 'inactive' }),
     );
     const token = jwt.sign(
-      { sub: 'admin-1', email: 'admin@example.com', role: 'SUPER_ADMIN' },
+      {
+        sub: 'admin-1',
+        email: 'admin@example.com',
+        role: 'SUPER_ADMIN',
+        sid: 'session-1',
+      },
       { secret: ADMIN_ACCESS_SECRET, expiresIn: '15m' },
     );
 

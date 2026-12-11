@@ -14,7 +14,8 @@ import 'package:http/http.dart' as http;
 ///
 /// Request bodies (including multipart uploads) are buffered before the first
 /// send so they can be re-sent after a token refresh without re-consuming
-/// file streams.
+/// file streams. A fresh request is created for each send because package:http
+/// requests can only be finalized once.
 class RefreshingHttpClient extends http.BaseClient {
   final http.Client _inner;
   final Future<String?> Function() _onRefresh;
@@ -27,13 +28,14 @@ class RefreshingHttpClient extends http.BaseClient {
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
-    // Buffer body bytes so retryable requests (e.g. multipart uploads) can
-    // be re-sent after a token refresh without re-consuming file streams.
-    if (request is http.Request) {
-      await request.finalize();
-    }
+    final bodyBytes = request is http.Request
+        ? request.bodyBytes
+        : await request.finalize().toBytes();
+    final headers = Map<String, String>.from(request.headers);
 
-    final response = await _inner.send(request);
+    final response = await _inner.send(
+      _cloneRequest(request, headers, bodyBytes),
+    );
 
     if (response.statusCode != 401 ||
         request.url.path.endsWith('/auth/refresh-token')) {
@@ -48,11 +50,37 @@ class RefreshingHttpClient extends http.BaseClient {
     }
     if (refreshedToken == null) return response;
 
-    request.headers['Authorization'] = 'Bearer $refreshedToken';
     try {
-      return await _inner.send(request);
+      return await _inner.send(
+        _cloneRequest(
+          request,
+          headers,
+          bodyBytes,
+          authorization: 'Bearer $refreshedToken',
+        ),
+      );
     } catch (_) {
       return response;
     }
+  }
+
+  http.BaseRequest _cloneRequest(
+    http.BaseRequest original,
+    Map<String, String> headers,
+    List<int> bodyBytes, {
+    String? authorization,
+  }) {
+    final clone = http.StreamedRequest(original.method, original.url)
+      ..contentLength = bodyBytes.length
+      ..followRedirects = original.followRedirects
+      ..maxRedirects = original.maxRedirects
+      ..persistentConnection = original.persistentConnection;
+    clone.headers.addAll(headers);
+    if (authorization != null) {
+      clone.headers['Authorization'] = authorization;
+    }
+    clone.sink.add(bodyBytes);
+    unawaited(clone.sink.close());
+    return clone;
   }
 }

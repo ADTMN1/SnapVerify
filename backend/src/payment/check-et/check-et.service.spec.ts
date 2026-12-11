@@ -6,6 +6,7 @@ import {
   CheckEtService,
   checkEtBackoffDelayMs,
   resolveCheckEtTimeoutMs,
+  resolveVerifyDeadlineBudgetMs,
 } from './check-et.service';
 import { CheckEtError } from './check-et-error';
 import { ProviderErrorType } from '../provider-error';
@@ -497,6 +498,107 @@ describe('CheckEtService HTTP layer (mocked transport — no real API calls)', (
       null,
     );
     expect(result.success).toBe(false);
+  });
+});
+
+describe('CheckEtService total verification deadline', () => {
+  it('resolves the total deadline budget with a 120s default and safe clamps', () => {
+    expect(resolveVerifyDeadlineBudgetMs(undefined)).toBe(120_000);
+    expect(resolveVerifyDeadlineBudgetMs('')).toBe(120_000);
+    expect(resolveVerifyDeadlineBudgetMs('not-a-number')).toBe(120_000);
+    expect(resolveVerifyDeadlineBudgetMs(1)).toBe(5_000);
+    expect(resolveVerifyDeadlineBudgetMs(120_000)).toBe(120_000);
+    expect(resolveVerifyDeadlineBudgetMs(999_999_999)).toBe(600_000);
+  });
+
+  it('never starts a provider request when the deadline has already passed', async () => {
+    const svc = await build();
+
+    await expect(
+      svc.verifyReference(
+        PaymentProvider.CBE,
+        'FT26144SG2ST',
+        '1000876543218',
+        Date.now() - 1,
+      ),
+    ).rejects.toMatchObject({
+      type: ProviderErrorType.NETWORK_ERROR,
+    });
+    await expect(
+      svc.verifyReference(
+        PaymentProvider.CBE,
+        'FT26144SG2ST',
+        '1000876543218',
+        Date.now() - 1,
+      ),
+    ).rejects.toThrow(/deadline exceeded/i);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('caps the attempt at the remaining budget and does not retry past the deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      const svc = await build(undefined, { CHECK_ET_TIMEOUT_MS: 5000 });
+      mockFetch.mockImplementation(
+        (_url: string, init: any) =>
+          new Promise((_resolve, reject) => {
+            init.signal.addEventListener('abort', () => {
+              const err: any = new Error('The operation was aborted');
+              err.name = 'AbortError';
+              reject(err);
+            });
+          }),
+      );
+
+      const promise = svc.verifyReference(
+        PaymentProvider.CBE,
+        'FT26144SG2ST',
+        '1000876543218',
+        Date.now() + 1000,
+      );
+      const assertion = expect(promise).rejects.toThrow(
+        /deadline exceeded/i,
+      );
+
+      // Attempt 1 is capped at the 1s remaining budget (not the 5s configured
+      // timeout); after it aborts, no retry may start past the deadline.
+      await advance(1000);
+      await advance(60_000);
+      await assertion;
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('behaves exactly as before when no deadline is supplied', async () => {
+    const svc = await build();
+    mockFetch.mockResolvedValue(jsonResponse(baseVerifyBody));
+
+    const result = await svc.verifyReference(
+      PaymentProvider.CBE,
+      'FT26144SG2ST',
+      '1000876543218',
+    );
+
+    expect(result.success).toBe(true);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('succeeds normally when the deadline is comfortably in the future', async () => {
+    const svc = await build();
+    mockFetch.mockResolvedValue(jsonResponse(baseVerifyBody));
+
+    const result = await svc.verifyReference(
+      PaymentProvider.CBE,
+      'FT26144SG2ST',
+      '1000876543218',
+      Date.now() + 60_000,
+    );
+
+    expect(result.success).toBe(true);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 });
 

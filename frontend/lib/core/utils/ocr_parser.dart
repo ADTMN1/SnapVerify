@@ -63,7 +63,7 @@ class OcrParser {
       );
       final v2Result = _extractReferenceAndSuffixV2(recognizedText);
       if (v2Result != null && v2Result['suffix'] != null) {
-        debugPrint('[OcrParser] ✓ V2 found suffix: ${v2Result['suffix']}');
+        debugPrint('[OcrParser] V2 found suffix');
         referenceAndSuffix = v2Result;
       }
     }
@@ -77,10 +77,6 @@ class OcrParser {
     final amount = _extractAmount(recognizedText);
     final provider = _extractProvider(recognizedText);
     final dateTime = _extractDateTime(recognizedText);
-
-    debugPrint(
-      '[OcrParser] Extracted: ref=$referenceId, suffix=$suffix, amount=$amount, provider=$provider',
-    );
 
     return ExtractedTransaction(
       referenceId: referenceId,
@@ -106,9 +102,7 @@ class OcrParser {
       final ref = ftMatch.group(1)?.toUpperCase();
       final suffix = ftMatch.group(2);
       if (ref != null) {
-        debugPrint(
-          '[_extractReferenceAndSuffix] Found FT reference: $ref, suffix: $suffix',
-        );
+        debugPrint('[_extractReferenceAndSuffix] Found FT reference');
         return {'referenceId': ref, 'suffix': suffix};
       }
     }
@@ -147,9 +141,7 @@ class OcrParser {
     // with amount/currency/QR tokens in between.
     final labeled = extractLabeledReference(allText);
     if (labeled != null) {
-      debugPrint(
-        '[_extractReferenceAndSuffix] Labeled token scan found: ${maskReference(labeled)}',
-      );
+      debugPrint('[_extractReferenceAndSuffix] Labeled token scan found reference');
       return {'referenceId': labeled, 'suffix': null};
     }
 
@@ -264,9 +256,7 @@ class OcrParser {
       ).firstMatch(lineText);
       if (ftMatch != null) {
         final ref = ftMatch.group(1)?.toUpperCase();
-        debugPrint(
-          '[_extractReferenceAndSuffixV2] Found FT reference on line $i: $ref',
-        );
+        debugPrint('[_extractReferenceAndSuffixV2] Found FT reference');
 
         // Step 1a: Check same line for suffix (with separator)
         final sameLineSuffix = RegExp(
@@ -275,19 +265,13 @@ class OcrParser {
         ).firstMatch(lineText);
         if (sameLineSuffix != null) {
           final suffix = sameLineSuffix.group(1);
-          debugPrint(
-            '[_extractReferenceAndSuffixV2] ✓ Found suffix on same line: $suffix',
-          );
+          debugPrint('[_extractReferenceAndSuffixV2] Found suffix on same line');
           return {'referenceId': ref, 'suffix': suffix};
         }
 
         // Step 1b: Check next 2 lines for suffix
         for (int j = i + 1; j < Math.min(i + 3, allLines.length); j++) {
           final nextLineText = allLines[j].$2.text;
-          debugPrint(
-            '[_extractReferenceAndSuffixV2] Checking line $j: $nextLineText',
-          );
-
           // Check for labeled suffix
           final labeledSuffix = RegExp(
             r'^(?:Suffix|Sfx|Code|Ref)?[\s\/\-:\|]*([0-9]{5,8})$',
@@ -295,7 +279,7 @@ class OcrParser {
           if (labeledSuffix != null) {
             final suffix = labeledSuffix.group(1);
             debugPrint(
-              '[_extractReferenceAndSuffixV2] ✓ Found labeled suffix on line $j: $suffix',
+              '[_extractReferenceAndSuffixV2] Found labeled suffix on line $j',
             );
             return {'referenceId': ref, 'suffix': suffix};
           }
@@ -307,7 +291,7 @@ class OcrParser {
           if (standaloneSuffix != null) {
             final suffix = standaloneSuffix.group(1);
             debugPrint(
-              '[_extractReferenceAndSuffixV2] ✓ Found standalone suffix on line $j: $suffix',
+              '[_extractReferenceAndSuffixV2] Found standalone suffix on line $j',
             );
             return {'referenceId': ref, 'suffix': suffix};
           }
@@ -326,7 +310,7 @@ class OcrParser {
           if (globalSuffix != null) {
             final suffix = globalSuffix.group(1);
             debugPrint(
-              '[_extractReferenceAndSuffixV2] ✓ Found global fallback suffix on line $k: $suffix',
+              '[_extractReferenceAndSuffixV2] Found global fallback suffix on line $k',
             );
             return {'referenceId': ref, 'suffix': suffix};
           }

@@ -340,7 +340,7 @@ describe('AuthService — QR staff invitations', () => {
             role: Role.CASHIER,
             branchId: null,
             status: 'active',
-            organization: { id: 'org-1' },
+            organization: { id: 'org-1', status: 'active' },
           },
         ],
       });

@@ -16,6 +16,7 @@ import 'presentation/screens/login_screen.dart';
 import 'presentation/screens/home_screen.dart';
 import 'presentation/screens/business_switcher_screen.dart';
 import 'presentation/widgets/sv_loader.dart';
+import 'ui/auth_primary_button.dart';
 import 'theme/app_text.dart';
 import 'theme/app_theme.dart';
 import 'theme/app_tokens.dart';
@@ -183,7 +184,7 @@ class _StartupSplash extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppTokens.obsidian950,
+      backgroundColor: AppTokens.bgDark,
       body: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -201,13 +202,30 @@ class _StartupSplash extends StatelessWidget {
 /// Shown when a stored session exists but the backend could not be reached.
 /// The tokens are kept, so retrying restores the session without re-entering
 /// credentials once connectivity returns.
-class _ReconnectScreen extends ConsumerWidget {
+class _ReconnectScreen extends ConsumerStatefulWidget {
   const _ReconnectScreen();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_ReconnectScreen> createState() => _ReconnectScreenState();
+}
+
+class _ReconnectScreenState extends ConsumerState<_ReconnectScreen> {
+  bool _isRetrying = false;
+
+  Future<void> _retry() async {
+    if (_isRetrying) return;
+    setState(() => _isRetrying = true);
+    try {
+      await ref.read(authNotifierProvider.notifier).retryRestore();
+    } finally {
+      if (mounted) setState(() => _isRetrying = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppTokens.obsidian950,
+      backgroundColor: AppTokens.bgDark,
       body: Center(
         child: Padding(
           padding: const EdgeInsets.symmetric(
@@ -230,28 +248,11 @@ class _ReconnectScreen extends ConsumerWidget {
                 style: AppText.reconnectBody,
               ),
               const SizedBox(height: AppTokens.spaceXl),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppTokens.accent,
-                  foregroundColor: AppTokens.obsidian950,
-                  minimumSize: const Size(
-                    double.infinity,
-                    AppTokens.buttonHeight,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(AppTokens.buttonRadius),
-                  ),
-                ),
-                onPressed: () =>
-                    ref.read(authNotifierProvider.notifier).retryRestore(),
-                child: Text(
-                  'Retry',
-                  style: AppTokens.manrope(
-                    size: AppTokens.buttonTextSize,
-                    weight: FontWeight.w700,
-                    color: AppTokens.obsidian950,
-                  ),
-                ),
+              AuthPrimaryButton(
+                label: 'Retry',
+                loadingLabel: 'Retrying',
+                isLoading: _isRetrying,
+                onPressed: _retry,
               ),
             ],
           ),

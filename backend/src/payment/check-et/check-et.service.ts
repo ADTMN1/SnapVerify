@@ -38,6 +38,33 @@ const CHECK_ET_MAX_ATTEMPTS = 3;
 const CHECK_ET_BACKOFF_BASE_MS = 1_000;
 const CHECK_ET_BACKOFF_CAP_MS = 8_000;
 
+/**
+ * Total budget (ms) for one whole verification request across ALL provider
+ * probes and retries, enforced by PaymentService via an absolute deadline.
+ * Without it, worst-case latency is probeAccounts × attempts × timeout,
+ * which can far exceed the Flutter client's 150 s timeout while the backend
+ * keeps spending provider quota. The 120 s default keeps the single-account
+ * retry sequence (3 × 45 s + backoff ≈ 140 s worst case) mostly intact by
+ * capping each attempt at the remaining budget, and stays below the Flutter
+ * client's 150 s timeout with headroom for the final DB write.
+ * Override with VERIFY_TOTAL_DEADLINE_MS (bounded 5 s–600 s).
+ */
+export const VERIFY_TOTAL_DEADLINE_DEFAULT_MS = 120_000;
+const VERIFY_TOTAL_DEADLINE_MIN_MS = 5_000;
+const VERIFY_TOTAL_DEADLINE_MAX_MS = 600_000;
+
+export function resolveVerifyDeadlineBudgetMs(raw: unknown): number {
+  if (raw === undefined || raw === null || raw === '') {
+    return VERIFY_TOTAL_DEADLINE_DEFAULT_MS;
+  }
+  const n = typeof raw === 'number' ? raw : Number(String(raw));
+  if (!Number.isFinite(n)) return VERIFY_TOTAL_DEADLINE_DEFAULT_MS;
+  return Math.min(
+    VERIFY_TOTAL_DEADLINE_MAX_MS,
+    Math.max(VERIFY_TOTAL_DEADLINE_MIN_MS, Math.trunc(n)),
+  );
+}
+
 export function resolveCheckEtTimeoutMs(raw: unknown): number {
   if (raw === undefined || raw === null || raw === '') {
     return CHECK_ET_TIMEOUT_DEFAULT_MS;
@@ -300,6 +327,7 @@ export class CheckEtService {
     bank: PaymentProvider,
     transactionNumber: string,
     accountNumber?: string | null,
+    deadlineMs?: number,
   ): Promise<NormalizedVerification> {
     const checkBank = SNAP_TO_CHECK_ET_BANK[bank];
     if (!checkBank) {
@@ -321,18 +349,22 @@ export class CheckEtService {
       `[CheckEt] verifyReference bank=${checkBank} refStyle=${(transactionNumber ?? '').slice(0, 2)} refLen=${(transactionNumber ?? '').length} accountNumberSent=${!!body.account_number}`,
     );
 
-    return this._postJson('/verify', body);
+    return this._postJson('/verify', body, deadlineMs);
   }
 
   /** Verify by receipt share-URL (bank + reference auto-extracted). */
-  async verifyReceiptUrl(receiptUrl: string): Promise<NormalizedVerification> {
-    return this._postJson('/verify', { receipt_url: receiptUrl });
+  async verifyReceiptUrl(
+    receiptUrl: string,
+    deadlineMs?: number,
+  ): Promise<NormalizedVerification> {
+    return this._postJson('/verify', { receipt_url: receiptUrl }, deadlineMs);
   }
 
   /** Verify by OCR'd or pasted receipt text. */
   async verifyReceiptText(
     receiptText: string,
     bankHint?: CheckEtBank,
+    deadlineMs?: number,
   ): Promise<NormalizedVerification> {
     if (!receiptText || receiptText.trim().length === 0) {
       throw new UpstreamVerificationUnavailableError(
@@ -343,7 +375,7 @@ export class CheckEtService {
       receipt_text: receiptText.slice(0, 50_000),
     };
     if (bankHint) body.bank = bankHint;
-    return this._postJson('/verify', body);
+    return this._postJson('/verify', body, deadlineMs);
   }
 
   /**
@@ -354,15 +386,18 @@ export class CheckEtService {
    *  - Images (JPG/PNG/WEBP): receipt_text with OCR'd content REQUIRED.
    * Max 10 MB.
    */
-  async verifyReceiptFile(params: {
-    file: Buffer;
-    filename: string;
-    contentType: string;
-    /** Required for image files; ignored for PDFs. */
-    receiptText?: string;
-    bankHint?: CheckEtBank;
-    accountNumber?: string;
-  }): Promise<NormalizedVerification> {
+  async verifyReceiptFile(
+    params: {
+      file: Buffer;
+      filename: string;
+      contentType: string;
+      /** Required for image files; ignored for PDFs. */
+      receiptText?: string;
+      bankHint?: CheckEtBank;
+      accountNumber?: string;
+    },
+    deadlineMs?: number,
+  ): Promise<NormalizedVerification> {
     const isPdf = CHECK_ET_SUPPORTED_PDF_MIMES.has(params.contentType);
     const isImage = CHECK_ET_SUPPORTED_IMAGE_MIMES.has(params.contentType);
     if (!isPdf && !isImage) {
@@ -410,7 +445,7 @@ export class CheckEtService {
     if (params.accountNumber)
       form.append('account_number', params.accountNumber);
 
-    return this._postForm('/verify', form);
+    return this._postForm('/verify', form, deadlineMs);
   }
 
   /**
@@ -422,34 +457,40 @@ export class CheckEtService {
   private async _postJson(
     path: string,
     body: Record<string, unknown>,
+    deadlineMs?: number,
   ): Promise<NormalizedVerification> {
-    return this._request((signal) =>
-      fetch(`${this._apiBase()}${path}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.apiKey}`,
-        },
-        body: JSON.stringify(body),
-        signal,
-      }),
+    return this._request(
+      (signal) =>
+        fetch(`${this._apiBase()}${path}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${this.apiKey}`,
+          },
+          body: JSON.stringify(body),
+          signal,
+        }),
+      deadlineMs,
     );
   }
 
   private async _postForm(
     path: string,
     form: FormData,
+    deadlineMs?: number,
   ): Promise<NormalizedVerification> {
-    return this._request((signal) =>
-      fetch(`${this._apiBase()}${path}`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${this.apiKey}`,
-          ...form.getHeaders(),
-        },
-        body: form,
-        signal,
-      }),
+    return this._request(
+      (signal) =>
+        fetch(`${this._apiBase()}${path}`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${this.apiKey}`,
+            ...form.getHeaders(),
+          },
+          body: form,
+          signal,
+        }),
+      deadlineMs,
     );
   }
 
@@ -474,11 +515,30 @@ export class CheckEtService {
    */
   private async _request(
     doFetch: (signal: AbortSignal) => Promise<any>,
+    deadlineMs?: number,
   ): Promise<NormalizedVerification> {
     let lastError: CheckEtError | null = null;
     for (let attempt = 1; attempt <= CHECK_ET_MAX_ATTEMPTS; attempt++) {
+      // Total-budget enforcement: never START an attempt (or a retry) once
+      // the caller's deadline has passed, and cap each attempt's timeout at
+      // the remaining budget. Deadline expiry is a NETWORK_ERROR — a
+      // temporary upstream failure that fails closed upstream, never a
+      // negative verification answer. Without a deadline the behavior is
+      // exactly as before.
+      let attemptTimeoutMs = this.timeoutMs;
+      if (deadlineMs !== undefined) {
+        const remainingMs = deadlineMs - Date.now();
+        if (remainingMs <= 0) {
+          throw new CheckEtError(
+            ProviderErrorType.NETWORK_ERROR,
+            null,
+            'Verification deadline exceeded before provider attempt could start.',
+          );
+        }
+        attemptTimeoutMs = Math.min(this.timeoutMs, remainingMs);
+      }
       try {
-        return await this._requestOnce(doFetch, attempt);
+        return await this._requestOnce(doFetch, attempt, attemptTimeoutMs);
       } catch (e) {
         if (!(e instanceof CheckEtError) || !e.isRetryable) throw e;
         lastError = e;
@@ -487,7 +547,11 @@ export class CheckEtService {
           this.logger.warn(
             `[CheckEt] retryable failure attempt ${attempt}/${CHECK_ET_MAX_ATTEMPTS} (${e.type}, HTTP ${e.httpStatus}) — backing off ${delayMs}ms`,
           );
-          await new Promise((r) => setTimeout(r, delayMs));
+          const boundedDelayMs =
+            deadlineMs === undefined
+              ? delayMs
+              : Math.min(delayMs, Math.max(0, deadlineMs - Date.now()));
+          await new Promise((r) => setTimeout(r, boundedDelayMs));
         }
       }
     }
@@ -497,9 +561,10 @@ export class CheckEtService {
   private async _requestOnce(
     doFetch: (signal: AbortSignal) => Promise<any>,
     attempt: number,
+    timeoutMs: number = this.timeoutMs,
   ): Promise<NormalizedVerification> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     let rawText: string;
     let httpStatus: number;
@@ -510,7 +575,7 @@ export class CheckEtService {
       httpStatus = res.status;
       rawText = await res.text();
     } catch (err: unknown) {
-      const net = classifyCheckEtNetworkFailure(err, this.timeoutMs, attempt);
+      const net = classifyCheckEtNetworkFailure(err, timeoutMs, attempt);
       this.logger.warn(
         `[CheckEt] transport failure attempt ${attempt}/${CHECK_ET_MAX_ATTEMPTS} (${net.type}): ${net.message}`,
       );

@@ -1,6 +1,6 @@
 import { Controller, Get, Post, Req, UseGuards } from '@nestjs/common';
 import { Role } from '@prisma/client';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { JwtAuthGuard, JwtPayload } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { NotificationsService } from './notifications.service';
@@ -19,18 +19,19 @@ export class NotificationsController {
 
   @Get()
   @Roles(Role.OWNER, Role.MANAGER, Role.CASHIER, Role.WAITER)
-  getFeed(@Req() req: any) {
-    const { sub: userId, organizationId, role } = req.user;
+  getFeed(@Req() req: { user: JwtPayload }) {
+    const { sub: userId, organizationId, role, branchId } = req.user;
     return this.notificationsService.getFeed({
       organizationId,
       userId,
       role,
+      branchId: role === Role.OWNER ? undefined : branchId,
     });
   }
 
   @Post('read')
   @Roles(Role.OWNER, Role.MANAGER, Role.CASHIER, Role.WAITER)
-  markAllRead(@Req() req: any) {
+  markAllRead(@Req() req: { user: JwtPayload }) {
     return this.notificationsService.markAllRead(req.user.sub);
   }
 }
