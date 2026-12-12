@@ -20,6 +20,7 @@ import 'ui/auth_primary_button.dart';
 import 'theme/app_text.dart';
 import 'theme/app_theme.dart';
 import 'theme/app_tokens.dart';
+import 'ui/auth_primary_button.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -253,6 +254,8 @@ class _ReconnectScreenState extends ConsumerState<_ReconnectScreen> {
                 loadingLabel: 'Retrying',
                 isLoading: _isRetrying,
                 onPressed: _retry,
+                backgroundColor: AppTokens.white,
+                foregroundColor: AppTokens.obsidian950,
               ),
             ],
           ),

@@ -295,11 +295,14 @@ describe('PaymentAccountService — Stage 1 data minimization', () => {
     expect(args.data.suffix).toBe('90172');
   });
 
-  it('does not fabricate a suffix for providers without a verified rule', async () => {
+  it('does not fabricate a suffix for providers without a verified rule (Telebirr)', async () => {
     paymentAccountMock.findFirst.mockResolvedValue(null);
     paymentAccountMock.create.mockResolvedValue({
       ...baseAccount,
       provider: PaymentProvider.TELEBIRR,
+      accountNumber: '0912345678',
+      accountNumberHash: hmac('0912345678'),
+      suffix: null,
     });
 
     await service.create(
@@ -307,11 +310,12 @@ describe('PaymentAccountService — Stage 1 data minimization', () => {
       createDto({
         provider: PaymentProvider.TELEBIRR,
         accountNumber: '0912345678',
-        suffix: 'brigade',
       }),
     );
 
     const args = paymentAccountMock.create.mock.calls[0][0];
+    expect(args.data.accountNumber).toBe('0912345678');
+    expect(args.data.accountNumberHash).toBe(hmac('0912345678'));
     expect(args.data.suffix).toBeNull();
   });
 
@@ -330,6 +334,120 @@ describe('PaymentAccountService — Stage 1 data minimization', () => {
       expect(paymentAccountMock.create).not.toHaveBeenCalled();
     },
   );
+
+  const invalidTelebirrCases: Array<[string, string | undefined]> = [
+    ['missing', undefined],
+    ['empty', ''],
+    ['whitespace', '   '],
+    ['invalid short', '09123'],
+    ['invalid chars', '09AB345678'],
+    ['invalid prefix', '0812345678'],
+  ];
+
+  it.each(invalidTelebirrCases)(
+    'rejects Telebirr account number when %s',
+    async (_label, accountNumber) => {
+      await expect(
+        service.create(
+          'org-1',
+          createDto({ provider: PaymentProvider.TELEBIRR, accountNumber }),
+        ),
+      ).rejects.toThrow(/Telebirr/);
+      expect(paymentAccountMock.create).not.toHaveBeenCalled();
+    },
+  );
+
+  const validTelebirrCases: Array<[string, string, string]> = [
+    ['local 09 format', '0912345678', '0912345678'],
+    ['international +251 format', '+251912345678', '0912345678'],
+    ['international 251 format', '251912345678', '0912345678'],
+  ];
+
+  it.each(validTelebirrCases)(
+    'accepts and normalizes Telebirr account number in %s',
+    async (_label, input, canonical) => {
+      paymentAccountMock.findFirst.mockResolvedValue(null);
+      paymentAccountMock.create.mockResolvedValue({
+        ...baseAccount,
+        provider: PaymentProvider.TELEBIRR,
+        accountNumber: canonical,
+        accountNumberHash: hmac(canonical),
+        suffix: null,
+      });
+
+      await service.create(
+        'org-1',
+        createDto({
+          provider: PaymentProvider.TELEBIRR,
+          accountNumber: input,
+        }),
+      );
+
+      const args = paymentAccountMock.create.mock.calls[0][0];
+      expect(args.data.accountNumber).toBe(canonical);
+      expect(args.data.accountNumberHash).toBe(hmac(canonical));
+      expect(args.data.suffix).toBeNull();
+    },
+  );
+
+  it('rejects update that clears an existing Telebirr number', async () => {
+    paymentAccountMock.findMany.mockResolvedValue([
+      {
+        ...baseAccount,
+        provider: PaymentProvider.TELEBIRR,
+        accountNumber: '0912345678',
+        accountNumberHash: hmac('0912345678'),
+        suffix: null,
+      },
+    ]);
+
+    await expect(
+      service.update(
+        'org-1',
+        PaymentProvider.TELEBIRR,
+        undefined,
+        updateDto({ accountNumber: '   ' }),
+      ),
+    ).rejects.toThrow(/cannot be cleared/i);
+    expect(paymentAccountMock.update).not.toHaveBeenCalled();
+  });
+
+  it('allows updating a Telebirr number to a valid replacement', async () => {
+    paymentAccountMock.findMany.mockResolvedValue([
+      {
+        ...baseAccount,
+        provider: PaymentProvider.TELEBIRR,
+        accountNumber: '0912345678',
+        accountNumberHash: hmac('0912345678'),
+        suffix: null,
+      },
+    ]);
+    paymentAccountMock.update.mockResolvedValue({
+      ...baseAccount,
+      provider: PaymentProvider.TELEBIRR,
+      accountNumber: '0977000000',
+      accountNumberHash: hmac('0977000000'),
+      suffix: null,
+    });
+    paymentAccountMock.findFirst.mockResolvedValue({
+      ...baseAccount,
+      provider: PaymentProvider.TELEBIRR,
+      accountNumber: '0977000000',
+      accountNumberHash: hmac('0977000000'),
+      suffix: null,
+    });
+
+    await service.update(
+      'org-1',
+      PaymentProvider.TELEBIRR,
+      undefined,
+      updateDto({ accountNumber: '+251977000000' }),
+    );
+
+    const args = paymentAccountMock.update.mock.calls[0][0];
+    expect(args.data.accountNumber).toBe('0977000000');
+    expect(args.data.accountNumberHash).toBe(hmac('0977000000'));
+  });
 
   it('keeps the hash in sync and recomputes the suffix when the account number is updated', async () => {
     paymentAccountMock.findMany.mockResolvedValue([baseAccount]);
@@ -371,7 +489,9 @@ describe('PaymentAccountService — Stage 1 data minimization', () => {
   });
 
   it('clears the suffix when the provider changes to one without a rule', async () => {
-    paymentAccountMock.findMany.mockResolvedValue([baseAccount]);
+    paymentAccountMock.findMany.mockResolvedValue([
+      { ...baseAccount, accountNumber: '0912345678' },
+    ]);
     paymentAccountMock.update.mockResolvedValue(baseAccount);
     paymentAccountMock.findFirst.mockResolvedValue(baseAccount);
 

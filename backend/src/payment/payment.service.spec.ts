@@ -326,9 +326,15 @@ describe('PaymentService security (Check.et provider)', () => {
     expect(result.verified).toBe(false);
     expect(result.status).toBe('PROVIDER_DUPLICATE');
     expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
     expect(mockPrisma.verificationLog.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ action: 'PROVIDER_DUPLICATE' }),
+        data: expect.objectContaining({
+          organizationId: 'org-1',
+          userId: 'user-1',
+          action: 'PROVIDER_DUPLICATE',
+          paymentId: null,
+        }),
       }),
     );
   });
@@ -516,7 +522,11 @@ describe('PaymentService legacy verified-payment rechecks', () => {
     expect(mockPrisma.payment.create).not.toHaveBeenCalled();
     expect(mockPrisma.verificationLog.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ action: 'RECHECKED' }),
+        data: expect.objectContaining({
+          organizationId: 'org-1',
+          paymentId: 'legacy',
+          action: 'RECHECKED',
+        }),
       }),
     );
   });
@@ -537,6 +547,157 @@ describe('PaymentService legacy verified-payment rechecks', () => {
 
     expect(mockPrisma.payment.findFirst).toHaveBeenCalledTimes(1);
     expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+    expect(mockCheckEt.verifyReference).not.toHaveBeenCalled();
+  });
+
+  it('returns the original PREVIOUSLY_VERIFIED payment for a reference retry without calling Check.et', async () => {
+    mockPrisma.payment.findFirst.mockResolvedValue({
+      id: 'p-existing',
+      status: PaymentStatus.VERIFIED,
+      verificationProvider: 'check_et',
+      rawData: { provider: PaymentProvider.CBE },
+      amount: 150.5,
+      currency: 'ETB',
+      transactionId: 'FT123',
+      paymentDate: new Date('2026-01-01T10:00:00+03:00'),
+      updatedAt: new Date('2026-01-01T10:05:00+03:00'),
+      senderName: 'Payer',
+      receiverName: 'Receiver',
+      riskScore: 0,
+    });
+
+    const result = await service.verifyByReference(
+      'FT123',
+      'org-1',
+      'user-1',
+      150.5,
+      'CBE',
+    );
+
+    expect(result.verified).toBe(true);
+    expect(result.status).toBe('PREVIOUSLY_VERIFIED');
+    expect((result as any).recheck).toBe(true);
+    expect((result as any).paymentId).toBe('p-existing');
+    expect(result.transactionId).toBe('FT123');
+    expect(result.amount).toBe(150.5);
+    expect(result.currency).toBe('ETB');
+    expect(mockCheckEt.verifyReference).not.toHaveBeenCalled();
+    expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('does not return cached success for a reference retry with conflicting identity evidence', async () => {
+    mockPrisma.payment.findFirst.mockResolvedValue({
+      id: 'p-existing',
+      status: PaymentStatus.VERIFIED,
+      verificationProvider: 'check_et',
+      rawData: { provider: PaymentProvider.CBE },
+      amount: 150.5,
+      currency: 'ETB',
+      transactionId: 'FT123',
+      paymentDate: new Date('2026-01-01T10:00:00+03:00'),
+      updatedAt: new Date('2026-01-01T10:05:00+03:00'),
+      senderName: 'Payer',
+      receiverName: 'Receiver',
+      riskScore: 0,
+    });
+
+    const result = await service.verifyByReference(
+      'FT123',
+      'org-1',
+      'user-1',
+      999,
+      'CBE',
+    );
+
+    expect(result.verified).toBe(false);
+    expect(result.status).toBe('IDENTITY_MISMATCH');
+    expect(mockCheckEt.verifyReference).not.toHaveBeenCalled();
+    expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+  });
+
+  it('recovers an image retry by provider reference without creating a second payment or consuming quota', async () => {
+    mockPrisma.payment.findFirst.mockResolvedValue({
+      id: 'img-existing',
+      status: PaymentStatus.VERIFIED,
+      verificationProvider: 'check_et',
+      rawData: { provider: PaymentProvider.CBE },
+      amount: 100,
+      currency: 'ETB',
+      transactionId: 'FT123',
+      paymentDate: new Date('2026-01-01T10:00:00+03:00'),
+      updatedAt: new Date('2026-01-01T10:05:00+03:00'),
+      senderName: 'Payer',
+      receiverName: 'Test Business',
+      riskScore: 0,
+    });
+    mockPrisma.paymentAccount.findMany.mockResolvedValue([registeredAccount]);
+    mockCheckEt.verifyReceiptFile.mockResolvedValue(validNormalized({ transactionNumber: 'FT123' }));
+
+    const result = await service.verifyByImage(
+      Buffer.from('fake-image'),
+      'image/jpeg',
+      'org-1',
+      'user-1',
+      'CBE FT123',
+    );
+
+    expect(result.verified).toBe(true);
+    expect(result.status).toBe('PREVIOUSLY_VERIFIED');
+    expect((result as any).paymentId).toBe('img-existing');
+    expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('does not recover an image retry when provider reference evidence conflicts with existing payment', async () => {
+    mockPrisma.payment.findFirst.mockResolvedValue({
+      id: 'img-existing',
+      status: PaymentStatus.VERIFIED,
+      verificationProvider: 'check_et',
+      rawData: { provider: PaymentProvider.CBE },
+      amount: 100,
+      currency: 'ETB',
+      transactionId: 'FT123',
+      paymentDate: new Date('2026-01-01T10:00:00+03:00'),
+      updatedAt: new Date('2026-01-01T10:05:00+03:00'),
+      senderName: 'Payer',
+      receiverName: 'Test Business',
+      riskScore: 0,
+    });
+    mockPrisma.paymentAccount.findMany.mockResolvedValue([registeredAccount]);
+    mockCheckEt.verifyReceiptFile.mockResolvedValue(
+      validNormalized({ transactionNumber: 'FT123', amount: '999.00' }),
+    );
+
+    const result = await service.verifyByImage(
+      Buffer.from('fake-image'),
+      'image/jpeg',
+      'org-1',
+      'user-1',
+      'CBE FT123',
+    );
+
+    expect(result.verified).toBe(false);
+    expect(result.status).toBe('IDENTITY_MISMATCH');
+    expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+  });
+
+  it('does not use image OCR text as a trusted transaction ID for unsafe pre-provider recovery', async () => {
+    mockPrisma.paymentAccount.findMany.mockResolvedValue([registeredAccount]);
+    mockCheckEt.verifyReceiptFile.mockResolvedValue(
+      validNormalized({ transactionNumber: 'FT999', verificationId: 'FT999' }),
+    );
+
+    await service.verifyByImage(
+      Buffer.from('fake-image'),
+      'image/jpeg',
+      'org-1',
+      'user-1',
+      'FT123', // OCR text contains different ref; must not trigger unsafe lookup-based approval
+    );
+
+    // Provider was called (no unsafe pre-provider shortcut based on OCR text).
+    expect(mockCheckEt.verifyReceiptFile).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1216,6 +1377,85 @@ describe('PaymentService image verification (Check.et receipt_file + receipt_tex
     expect(mockPrisma.payment.create).not.toHaveBeenCalled();
   });
 
+  it('returns PROVIDER_DUPLICATE for an image receipt when provider reports duplicate and no local payment exists', async () => {
+    const svc = await buildWithAccount();
+    mockPrisma.payment.findFirst.mockResolvedValue(null);
+    mockCheckEt.verifyReceiptFile.mockResolvedValue(
+      validNormalized({ duplicate: true, transactionNumber: 'FT123' }),
+    );
+
+    const result = await svc.verifyByImage(
+      Buffer.from('fake-image'),
+      'image/jpeg',
+      'org-1',
+      'user-1',
+      'CBE FT123',
+    );
+
+    expect(result.verified).toBe(false);
+    expect(result.status).toBe('PROVIDER_DUPLICATE');
+    expect(result.transactionId).toBe('FT123');
+    expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(mockPrisma.verificationLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          organizationId: 'org-1',
+          userId: 'user-1',
+          action: 'PROVIDER_DUPLICATE',
+          paymentId: null,
+          reason: 'Provider reported a duplicate with no local verified payment.',
+        }),
+      }),
+    );
+  });
+
+  it('uses existing recheck logic for an image receipt duplicate when a matching local verified payment exists', async () => {
+    const svc = await buildWithAccount();
+    mockPrisma.payment.findFirst.mockResolvedValue({
+      id: 'existing',
+      status: PaymentStatus.VERIFIED,
+      verificationProvider: 'check_et',
+      rawData: { provider: PaymentProvider.CBE },
+      amount: 100,
+      transactionId: 'FT123',
+      paymentDate: new Date('2026-01-01T10:00:00+03:00'),
+      senderName: 'Payer',
+      receiverName: 'Test Business',
+      riskScore: 0,
+    });
+    mockCheckEt.verifyReceiptFile.mockResolvedValue(
+      validNormalized({ duplicate: true }),
+    );
+
+    const result = await svc.verifyByImage(
+      Buffer.from('fake-image'),
+      'image/jpeg',
+      'org-1',
+      'user-1',
+      'CBE FT123',
+    );
+
+    expect(result.verified).toBe(true);
+    expect(result.status).toBe('PREVIOUSLY_VERIFIED');
+    expect(result).toHaveProperty('recheck', true);
+    expect(result).toHaveProperty('paymentId', 'existing');
+    expect(result.transactionId).toBe('FT123');
+    expect(result.amount).toBe(100);
+    expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(mockPrisma.verificationLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          organizationId: 'org-1',
+          paymentId: 'existing',
+          userId: 'user-1',
+          action: 'RECHECKED',
+        }),
+      }),
+    );
+  });
+
   it('stores the bank-verified amount; OCR text never triggers approval', async () => {
     const svc = await buildWithAccount();
     mockCheckEt.verifyReceiptFile.mockResolvedValue(
@@ -1271,6 +1511,66 @@ describe('PaymentService image verification (Check.et receipt_file + receipt_tex
     );
     expect(result.verified).toBe(false);
     expect(result.message).toMatch(/different account/i);
+  });
+
+  it('fails closed when the receipt has no receiver-account evidence', async () => {
+    const svc = await buildWithAccount();
+    mockCheckEt.verifyReceiptFile.mockResolvedValue(
+      validNormalized({
+        receiverAccount: undefined,
+        receiver: 'Test Business',
+      }),
+    );
+
+    const result = await svc.verifyByImage(
+      Buffer.from('fake-image'),
+      'image/jpeg',
+      'org-1',
+      'user-1',
+      'CBE FT123',
+    );
+    expect(result.verified).toBe(false);
+    expect(result.status).toBe(PaymentStatus.FAILED);
+    expect(result.message).toMatch(/could not confirm the destination account/i);
+    expect(result.message).not.toMatch(/different account/i);
+  });
+
+  it('fails closed when a successful image response omits receiver account/amount/currency', async () => {
+    const svc = await buildWithAccount();
+
+    const cases: Array<Partial<NormalizedVerification>> = [
+      { receiverAccount: undefined, receiver: 'Test Business' },
+      { amount: null },
+      { currency: null },
+    ];
+
+    for (const overrides of cases) {
+      jest.clearAllMocks();
+      mockPrisma.payment.findFirst.mockResolvedValue(null);
+      mockPrisma.paymentAccount.findMany.mockResolvedValue([registeredAccount]);
+      mockPrisma.payment.create.mockImplementation(async (args: any) => ({
+        ...mockVerifiedPayment(),
+        amount: args.data.amount,
+        status: args.data.status,
+      }));
+      mockPrisma.verificationLog.create.mockResolvedValue({});
+      mockCheckEt.verifyReceiptFile.mockResolvedValue(validNormalized(overrides));
+
+      const result = await svc.verifyByImage(
+        Buffer.from('fake-image'),
+        'image/jpeg',
+        'org-1',
+        'user-1',
+        'CBE FT123',
+      );
+
+      expect(result.verified).toBe(false);
+      expect(result.status).toBe(PaymentStatus.FAILED);
+      const create = mockPrisma.payment.create.mock.calls[0]?.[0];
+      if (create) {
+        expect(create.data.status).toBe(PaymentStatus.FAILED);
+      }
+    }
   });
 
   it('records the check_et provider identity on new payment rows', async () => {
@@ -1389,9 +1689,9 @@ describe('receiver matching with canonicalized Ethiopian phone numbers', () => {
     );
   });
 
-  it('approves a Telebirr payment when Check.et returns a MASKED receiver_account matching the registered phone', async () => {
-    // Runtime-confirmed behavior: Check.et masks wallet receiver accounts
-    // (e.g. "25****97" for 251986006897).
+  it('fails closed when Check.et returns a MASKED receiver_account matching the registered phone tail', async () => {
+    // Masked wallet receiver accounts are partial evidence and must never
+    // authorize verification, even when the visible tail matches.
     mockCheckEt.verifyReference.mockResolvedValue(
       validNormalized({
         provider: PaymentProvider.TELEBIRR,
@@ -1407,10 +1707,13 @@ describe('receiver matching with canonicalized Ethiopian phone numbers', () => {
       undefined,
       'TELEBIRR',
     );
-    expect(result.verified).toBe(true);
+    expect(result.verified).toBe(false);
+    expect(result.status).toBe(PaymentStatus.FAILED);
+    expect(result.message).toMatch(/could not confirm the destination account/i);
+    expect(result.message).not.toMatch(/different account/i);
   });
 
-  it('rejects a Telebirr payment whose masked receiver_account is a different wallet', async () => {
+  it('fails closed when a masked receiver_account belongs to a different wallet (not a confirmed mismatch)', async () => {
     mockCheckEt.verifyReference.mockResolvedValue(
       validNormalized({
         provider: PaymentProvider.TELEBIRR,
@@ -1427,7 +1730,255 @@ describe('receiver matching with canonicalized Ethiopian phone numbers', () => {
       'TELEBIRR',
     );
     expect(result.verified).toBe(false);
+    expect(result.status).toBe(PaymentStatus.FAILED);
+    expect(result.message).toMatch(/could not confirm the destination account/i);
+    expect(result.message).not.toMatch(/different account/i);
+  });
+});
+
+describe('destination matching fail-closed policy', () => {
+  const HASH_SECRET = 'a'.repeat(48);
+  let service: PaymentService;
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    service = await build({ ACCOUNT_HASH_SECRET: HASH_SECRET });
+    mockPrisma.payment.findFirst.mockResolvedValue(null);
+    mockPrisma.payment.create.mockResolvedValue(mockVerifiedPayment());
+    mockPrisma.verificationLog.create.mockResolvedValue({});
+  });
+
+  it('verifies when the full receiver account exactly matches (reference)', async () => {
+    mockPrisma.paymentAccount.findMany.mockResolvedValue([registeredAccount]);
+    mockCheckEt.verifyReference.mockResolvedValue(
+      validNormalized({ receiverAccount: '1000516323381' }),
+    );
+
+    const result = await service.verifyByReference(
+      'FT123',
+      'org-1',
+      'user-1',
+      undefined,
+      'CBE',
+    );
+    expect(result.verified).toBe(true);
+    expect(result.status).toBe(PaymentStatus.VERIFIED);
+  });
+
+  it('rejects when the full receiver account differs (reference)', async () => {
+    mockPrisma.paymentAccount.findMany.mockResolvedValue([registeredAccount]);
+    mockCheckEt.verifyReference.mockResolvedValue(
+      validNormalized({ receiverAccount: '1000999999999' }),
+    );
+
+    const result = await service.verifyByReference(
+      'FT123',
+      'org-1',
+      'user-1',
+      undefined,
+      'CBE',
+    );
+    expect(result.verified).toBe(false);
     expect(result.message).toMatch(/different account/i);
+  });
+
+  it('does not approve when only the last 4/5 digits match (masked receiver account)', async () => {
+    mockPrisma.paymentAccount.findMany.mockResolvedValue([registeredAccount]); // suffix 6789
+    mockCheckEt.verifyReference.mockResolvedValue(
+      validNormalized({
+        receiverAccount: '****6789',
+        receiver: 'Someone Else',
+      }),
+    );
+
+    const result = await service.verifyByReference(
+      'FT123',
+      'org-1',
+      'user-1',
+      undefined,
+      'CBE',
+    );
+    expect(result.verified).toBe(false);
+    expect(result.message).toMatch(/could not confirm the destination account/i);
+    expect(result.message).not.toMatch(/different account/i);
+  });
+
+  it('does not approve a masked receiver account even when the tail matches', async () => {
+    mockPrisma.paymentAccount.findMany.mockResolvedValue([registeredAccount]);
+    mockCheckEt.verifyReference.mockResolvedValue(
+      validNormalized({ receiverAccount: '1000****6789' }),
+    );
+
+    const result = await service.verifyByReference(
+      'FT123',
+      'org-1',
+      'user-1',
+      undefined,
+      'CBE',
+    );
+    expect(result.verified).toBe(false);
+    expect(result.message).toMatch(/could not confirm the destination account/i);
+  });
+
+  it('does not approve when a receiver phone suffix matches but account is masked', async () => {
+    const telebirrAccount = {
+      ...registeredAccount,
+      id: 'account-tb',
+      provider: PaymentProvider.TELEBIRR,
+      accountNumber: '0986006897',
+      suffix: null,
+      accountHolderName: null,
+      accountNumberHash: computeAccountNumberHash('0986006897', HASH_SECRET),
+    };
+    mockPrisma.paymentAccount.findMany.mockResolvedValue([telebirrAccount]);
+    mockCheckEt.verifyReference.mockResolvedValue(
+      validNormalized({
+        provider: PaymentProvider.TELEBIRR,
+        checkEtBank: 'telebirr',
+        receiverAccount: '25****6897',
+        receiver: 'Someone Else',
+      }),
+    );
+
+    const result = await service.verifyByReference(
+      'TB123',
+      'org-1',
+      'user-1',
+      undefined,
+      'TELEBIRR',
+    );
+    expect(result.verified).toBe(false);
+    expect(result.message).toMatch(/could not confirm the destination account/i);
+    expect(result.message).not.toMatch(/different account/i);
+  });
+
+  it('does not approve when only the receiver name matches', async () => {
+    mockPrisma.paymentAccount.findMany.mockResolvedValue([registeredAccount]);
+    mockCheckEt.verifyReference.mockResolvedValue(
+      validNormalized({
+        receiverAccount: undefined,
+        receiver: 'Test Business',
+      }),
+    );
+
+    const result = await service.verifyByReference(
+      'FT123',
+      'org-1',
+      'user-1',
+      undefined,
+      'CBE',
+    );
+    expect(result.verified).toBe(false);
+    expect(result.message).toMatch(/could not confirm the destination account/i);
+    expect(result.message).not.toMatch(/different account/i);
+  });
+
+  it('does not approve when receiver information is missing', async () => {
+    mockPrisma.paymentAccount.findMany.mockResolvedValue([registeredAccount]);
+    mockCheckEt.verifyReference.mockResolvedValue(
+      validNormalized({
+        receiverAccount: null,
+        receiver: null,
+      }),
+    );
+
+    const result = await service.verifyByReference(
+      'FT123',
+      'org-1',
+      'user-1',
+      undefined,
+      'CBE',
+    );
+    expect(result.verified).toBe(false);
+    expect(result.message).toMatch(/could not confirm the destination account/i);
+  });
+
+  it('fails closed when a successful reference response omits receiver account/amount/currency', async () => {
+    mockPrisma.paymentAccount.findMany.mockResolvedValue([registeredAccount]);
+
+    const cases: Array<Partial<NormalizedVerification>> = [
+      { receiverAccount: undefined, amount: 100, currency: 'ETB' },
+      { amount: null },
+      { currency: null },
+    ];
+
+    for (const overrides of cases) {
+      jest.clearAllMocks();
+      mockPrisma.payment.findFirst.mockResolvedValue(null);
+      mockPrisma.paymentAccount.findMany.mockResolvedValue([registeredAccount]);
+      mockPrisma.payment.create.mockImplementation(async (args: any) => ({
+        ...mockVerifiedPayment(),
+        amount: args.data.amount,
+        status: args.data.status,
+      }));
+      mockPrisma.verificationLog.create.mockResolvedValue({});
+      mockPrisma.subscription.findFirst.mockResolvedValue({
+        id: 'sub-1',
+        verificationLimit: null,
+      });
+      mockPrisma.subscriptionUsage.upsert.mockResolvedValue({ id: 'usage-1', count: 0 });
+      mockPrisma.subscriptionUsage.updateMany.mockResolvedValue({ count: 1 });
+      mockCheckEt.verifyReference.mockResolvedValue(validNormalized(overrides));
+
+      const result = await service.verifyByReference(
+        'FT123',
+        'org-1',
+        'user-1',
+        undefined,
+        'CBE',
+      );
+
+      expect(result.verified).toBe(false);
+      expect(result.status).toBe(PaymentStatus.FAILED);
+      const create = mockPrisma.payment.create.mock.calls[0]?.[0];
+      if (create) {
+        expect(create.data.status).toBe(PaymentStatus.FAILED);
+      }
+    }
+  });
+
+  it('enforces the same policy on receipt image verification', async () => {
+    mockPrisma.paymentAccount.findMany.mockResolvedValue([registeredAccount]);
+
+    mockCheckEt.verifyReceiptFile.mockResolvedValueOnce(
+      validNormalized({ receiverAccount: '1000516323381' }),
+    );
+    const pass = await service.verifyByImage(
+      Buffer.from('fake-image'),
+      'image/jpeg',
+      'org-1',
+      'user-1',
+      'CBE FT123',
+    );
+    expect(pass.verified).toBe(true);
+
+    mockPrisma.payment.findFirst.mockResolvedValue(null);
+    mockCheckEt.verifyReceiptFile.mockResolvedValueOnce(
+      validNormalized({ receiverAccount: '1000999999999' }),
+    );
+    const mismatch = await service.verifyByImage(
+      Buffer.from('fake-image'),
+      'image/jpeg',
+      'org-1',
+      'user-1',
+      'CBE FT124',
+    );
+    expect(mismatch.verified).toBe(false);
+    expect(mismatch.message).toMatch(/different account/i);
+
+    mockPrisma.payment.findFirst.mockResolvedValue(null);
+    mockCheckEt.verifyReceiptFile.mockResolvedValueOnce(
+      validNormalized({ receiverAccount: '****6789', receiver: 'Test Business' }),
+    );
+    const masked = await service.verifyByImage(
+      Buffer.from('fake-image'),
+      'image/jpeg',
+      'org-1',
+      'user-1',
+      'CBE FT125',
+    );
+    expect(masked.verified).toBe(false);
+    expect(masked.message).toMatch(/could not confirm the destination account/i);
   });
 });
 
@@ -1483,8 +2034,8 @@ describe('verifyByReference failure-message selection across multiple banks', ()
         validNormalized({
           provider: PaymentProvider.CBE,
           checkEtBank: 'cbe',
-          receiverAccount: '25****17',
-          receiver: 'Test Business',
+          receiverAccount: '1000555555555',
+          receiver: 'Someone Else',
         }),
       );
 
@@ -1626,7 +2177,7 @@ describe('payment-provider detection and account matching (strict, no fallback)'
     mockPrisma.verificationLog.create.mockResolvedValue({});
   });
 
-  it('verifies a Telebirr receipt with a registered Telebirr account (regression)', async () => {
+  it('fails closed for a Telebirr receipt when provider returns only masked receiver evidence (no weak tail match)', async () => {
     mockPrisma.paymentAccount.findMany.mockResolvedValue([telebirrAccount]);
     mockCheckEt.verifyReference.mockResolvedValue(
       validNormalized({
@@ -1644,7 +2195,10 @@ describe('payment-provider detection and account matching (strict, no fallback)'
       'TELEBIRR',
     );
 
-    expect(result.verified).toBe(true);
+    expect(result.verified).toBe(false);
+    expect(result.status).toBe(PaymentStatus.FAILED);
+    expect(result.message).toMatch(/could not confirm the destination account/i);
+    expect(result.message).not.toMatch(/different account/i);
     expect(mockCheckEt.verifyReference).toHaveBeenCalledTimes(1);
     expect(mockCheckEt.verifyReference.mock.calls[0][0]).toBe(
       PaymentProvider.TELEBIRR,
@@ -1869,4 +2423,582 @@ describe('payment-provider detection and account matching (strict, no fallback)'
       PaymentProvider.M_PESA,
     );
   });
+});
+
+describe('image/PDF failed-attempt consistency and no-fake-id policy', () => {
+  let service: PaymentService;
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    service = await build();
+    mockPrisma.payment.findFirst.mockResolvedValue(null);
+    mockPrisma.payment.create.mockImplementation(async (args: any) => ({
+      id: 'p-created',
+      amount: args.data.amount,
+      transactionId: args.data.transactionId,
+      senderName: args.data.senderName,
+      receiverName: args.data.receiverName,
+      riskScore: args.data.riskScore,
+      status: args.data.status,
+      verifiedAt: args.data.verifiedAt,
+      createdAt: new Date('2026-01-01T10:00:00Z'),
+      updatedAt: new Date('2026-01-01T10:00:00Z'),
+    }));
+    mockPrisma.verificationLog.create.mockResolvedValue({});
+    mockPrisma.paymentAccount.findMany.mockResolvedValue([registeredAccount]);
+  });
+
+  it('records a FAILED attempt and REJECTED audit for image provider VALIDATION_ERROR (no synthetic payment id)', async () => {
+    mockCheckEt.verifyReceiptFile.mockRejectedValue(
+      new CheckEtError(
+        ProviderErrorType.VALIDATION_ERROR,
+        400,
+        'This payment was not made to the receiving account you entered.',
+      ),
+    );
+
+    const result = await service.verifyByImage(
+      Buffer.from('fake-image'),
+      'image/jpeg',
+      'org-1',
+      'user-1',
+      'CBE FT123',
+    );
+
+    expect(result.verified).toBe(false);
+    expect(result.status).toBe(PaymentStatus.FAILED);
+    // No reliable provider transaction reference -> no fake Payment row.
+    expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+    expect(mockPrisma.verificationLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'REJECTED',
+          paymentId: null,
+        }),
+      }),
+    );
+    expect(JSON.stringify(mockPrisma.verificationLog.create.mock.calls)).not.toMatch(/OCR-/);
+  });
+
+  it('records a FAILED attempt and REJECTED audit for image provider TRANSACTION_NOT_FOUND (no synthetic payment id)', async () => {
+    mockCheckEt.verifyReceiptFile.mockRejectedValue(
+      new CheckEtError(
+        ProviderErrorType.TRANSACTION_NOT_FOUND,
+        404,
+        'Transaction not found.',
+      ),
+    );
+
+    const result = await service.verifyByImage(
+      Buffer.from('fake-image'),
+      'image/jpeg',
+      'org-1',
+      'user-1',
+      'CBE FT404',
+    );
+
+    expect(result.verified).toBe(false);
+    expect(result.status).toBe(PaymentStatus.FAILED);
+    expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+    expect(mockPrisma.verificationLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: 'REJECTED', paymentId: null }),
+      }),
+    );
+  });
+
+  it('records a FAILED attempt for image provider UNKNOWN business rejection after an actual provider response (no synthetic payment id)', async () => {
+    mockCheckEt.verifyReceiptFile.mockRejectedValue(
+      new CheckEtError(ProviderErrorType.UNKNOWN, 422, 'Unrecognized receipt.'),
+    );
+
+    const result = await service.verifyByImage(
+      Buffer.from('fake-image'),
+      'image/jpeg',
+      'org-1',
+      'user-1',
+      'CBE FTUNK',
+    );
+
+    expect(result.verified).toBe(false);
+    expect(result.status).toBe(PaymentStatus.FAILED);
+    expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+    expect(mockPrisma.verificationLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: 'REJECTED', paymentId: null }),
+      }),
+    );
+  });
+
+  it.each([
+    ['timeout/network', new CheckEtError(ProviderErrorType.NETWORK_ERROR, null, 'check.et request timed out')],
+    ['server 5xx', new CheckEtError(ProviderErrorType.SERVER_ERROR, 503, 'Upstream unavailable')],
+    ['rate limit 429', new CheckEtError(ProviderErrorType.RATE_LIMITED, 429, 'Too many requests')],
+  ])('does not create records for image infrastructure failure (%s)', async (_label, error) => {
+    mockCheckEt.verifyReceiptFile.mockRejectedValue(error);
+
+    await expect(
+      service.verifyByImage(
+        Buffer.from('fake-image'),
+        'image/jpeg',
+        'org-1',
+        'user-1',
+        'CBE FT123',
+      ),
+    ).rejects.toMatchObject({ response: { status: 'PROVIDER_UNAVAILABLE' } });
+
+    expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+    expect(mockPrisma.verificationLog.create).not.toHaveBeenCalled();
+  });
+
+  it('does not create records for image auth/quota provider errors', async () => {
+    mockCheckEt.verifyReceiptFile.mockRejectedValue(
+      new CheckEtError(ProviderErrorType.AUTH_ERROR, 401, 'Unauthenticated.'),
+    );
+    await expect(
+      service.verifyByImage(Buffer.from('fake-image'), 'image/jpeg', 'org-1', 'user-1', 'CBE FT123'),
+    ).rejects.toMatchObject({ response: { status: 'PROVIDER_CONFIG_ERROR' } });
+
+    mockCheckEt.verifyReceiptFile.mockRejectedValue(
+      new CheckEtError(ProviderErrorType.QUOTA_EXHAUSTED, 402, 'Monthly verification limit reached.'),
+    );
+    await expect(
+      service.verifyByImage(Buffer.from('fake-image'), 'image/jpeg', 'org-1', 'user-1', 'CBE FT123'),
+    ).rejects.toMatchObject({ response: { status: 'QUOTA_EXHAUSTED' } });
+
+    expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+    expect(mockPrisma.verificationLog.create).not.toHaveBeenCalled();
+  });
+
+  it('does not create records for invalid/unreadable image before provider call', async () => {
+    await expect(
+      service.verifyByImage(Buffer.from('fake-image'), 'image/jpeg', 'org-1', 'user-1', '   '),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(mockCheckEt.verifyReceiptFile).not.toHaveBeenCalled();
+    expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+    expect(mockPrisma.verificationLog.create).not.toHaveBeenCalled();
+  });
+
+  it('does not create records for unsupported/unreadable receipt rejected by provider pre-validation', async () => {
+    mockCheckEt.verifyReceiptFile.mockRejectedValue(
+      new (class extends Error {})('bad file'),
+    );
+    // Non-ProviderError is rethrown as-is
+    await expect(
+      service.verifyByImage(Buffer.from('fake-image'), 'image/jpeg', 'org-1', 'user-1', 'CBE FT123'),
+    ).rejects.toBeInstanceOf(Error);
+
+    expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+    expect(mockPrisma.verificationLog.create).not.toHaveBeenCalled();
+  });
+
+  it('returns configuration error and creates no records when no receiving account is configured (image)', async () => {
+    mockPrisma.paymentAccount.findMany.mockResolvedValue([]);
+
+    await expect(
+      service.verifyByImage(Buffer.from('fake-image'), 'image/jpeg', 'org-1', 'user-1', 'CBE FT123'),
+    ).rejects.toMatchObject({
+      response: { status: 'PAYMENT_ACCOUNT_NOT_CONFIGURED' },
+    });
+
+    expect(mockCheckEt.verifyReceiptFile).not.toHaveBeenCalled();
+    expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+    expect(mockPrisma.verificationLog.create).not.toHaveBeenCalled();
+  });
+
+  it('returns configuration error and creates no records when no receiving account is configured (reference)', async () => {
+    mockPrisma.paymentAccount.findMany.mockResolvedValue([]);
+
+    await expect(
+      service.verifyByReference('FT123', 'org-1', 'user-1', undefined, 'CBE'),
+    ).rejects.toMatchObject({
+      response: { status: 'PAYMENT_ACCOUNT_NOT_CONFIGURED' },
+    });
+
+    expect(mockCheckEt.verifyReference).not.toHaveBeenCalled();
+    expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+    expect(mockPrisma.verificationLog.create).not.toHaveBeenCalled();
+  });
+
+  it('does not create a Payment row with synthetic OCR id when image has no reliable transaction reference', async () => {
+    mockCheckEt.verifyReceiptFile.mockResolvedValue(
+      validNormalized({
+        transactionNumber: null,
+        verificationId: null,
+      }),
+    );
+
+    const result = await service.verifyByImage(
+      Buffer.from('fake-image'),
+      'image/jpeg',
+      'org-1',
+      'user-1',
+      'CBE receipt text',
+    );
+
+    expect(result.verified).toBe(false);
+    expect(result.status).not.toBe(PaymentStatus.VERIFIED);
+    expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    // Audit-only record is allowed (no invented payment identity).
+    expect(mockPrisma.verificationLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'REJECTED',
+          paymentId: null,
+        }),
+      }),
+    );
+    const payloads = JSON.stringify(mockPrisma.verificationLog.create.mock.calls);
+    expect(payloads).not.toMatch(/OCR-/);
+  });
+
+  it('keeps reference validation rejection behavior unchanged (FAILED record saved)', async () => {
+    mockPrisma.paymentAccount.findMany.mockResolvedValue([registeredAccount]);
+    mockCheckEt.verifyReference.mockRejectedValue(
+      new CheckEtError(
+        ProviderErrorType.VALIDATION_ERROR,
+        400,
+        'This payment was not made to the receiving account you entered.',
+      ),
+    );
+
+    const result = await service.verifyByReference(
+      'FT123',
+      'org-1',
+      'user-1',
+      undefined,
+      'CBE',
+    );
+
+    expect(result.verified).toBe(false);
+    expect(result.status).toBe(PaymentStatus.FAILED);
+    expect(mockPrisma.payment.create).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('provider-parity destination evidence (reference + image)', () => {
+  let service: PaymentService;
+
+  const cases = [
+    {
+      name: 'CBE',
+      provider: PaymentProvider.CBE,
+      bank: 'cbe' as const,
+      account: { ...registeredAccount },
+      expectedAccountArg: '1000516323381',
+      imageHint: { bankHint: 'cbe', accountNumber: '1000516323381' },
+    },
+    {
+      name: 'BOA',
+      provider: PaymentProvider.ABYSSINIA,
+      bank: 'boa' as const,
+      account: {
+        ...registeredAccount,
+        id: 'account-boa',
+        provider: PaymentProvider.ABYSSINIA,
+        accountNumber: '1234567890',
+        suffix: '67890',
+        accountHolderName: 'BOA Biz',
+        accountNumberHash: null,
+      },
+      expectedAccountArg: '1234567890',
+      imageHint: { bankHint: 'boa', accountNumber: '1234567890' },
+    },
+    {
+      name: 'Telebirr',
+      provider: PaymentProvider.TELEBIRR,
+      bank: 'telebirr' as const,
+      account: {
+        ...registeredAccount,
+        id: 'account-tb',
+        provider: PaymentProvider.TELEBIRR,
+        accountNumber: '0986006897',
+        suffix: null,
+        accountHolderName: null,
+        accountNumberHash: null,
+      },
+      expectedAccountArg: '0986006897',
+      imageHint: {},
+    },
+    {
+      name: 'Dashen',
+      provider: PaymentProvider.DASHEN,
+      bank: 'dashen' as const,
+      account: {
+        ...registeredAccount,
+        id: 'account-dashen',
+        provider: PaymentProvider.DASHEN,
+        accountNumber: '5123456789012',
+        suffix: '9012',
+        accountHolderName: null,
+        accountNumberHash: null,
+      },
+      expectedAccountArg: '5123456789012',
+      imageHint: {},
+    },
+    {
+      name: 'CBE Birr',
+      provider: PaymentProvider.CBEBIRR,
+      bank: 'cbebirr' as const,
+      account: {
+        ...registeredAccount,
+        id: 'account-cbebirr',
+        provider: PaymentProvider.CBEBIRR,
+        accountNumber: '0911000000',
+        suffix: null,
+        accountHolderName: null,
+        accountNumberHash: null,
+      },
+      expectedAccountArg: '0911000000',
+      imageHint: {},
+    },
+    {
+      name: 'M-Pesa',
+      provider: PaymentProvider.M_PESA,
+      bank: 'mpesa' as const,
+      account: {
+        ...registeredAccount,
+        id: 'account-mpesa',
+        provider: PaymentProvider.M_PESA,
+        accountNumber: '0911223344',
+        suffix: null,
+        accountHolderName: null,
+        accountNumberHash: null,
+      },
+      expectedAccountArg: '0911223344',
+      imageHint: {},
+    },
+  ];
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    service = await build();
+    mockPrisma.payment.findFirst.mockResolvedValue(null);
+    mockPrisma.payment.create.mockImplementation(async (args: any) => ({
+      id: 'p-created',
+      amount: args.data.amount,
+      transactionId: args.data.transactionId,
+      senderName: args.data.senderName,
+      receiverName: args.data.receiverName,
+      riskScore: args.data.riskScore,
+      status: args.data.status,
+      verifiedAt: args.data.verifiedAt,
+      createdAt: new Date('2026-01-01T10:00:00Z'),
+      updatedAt: new Date('2026-01-01T10:00:00Z'),
+    }));
+    mockPrisma.verificationLog.create.mockResolvedValue({});
+  });
+
+  it.each(cases)(
+    'reference: verifies $name only when full receiver account matches',
+    async ({ provider, bank, account, expectedAccountArg }) => {
+      mockPrisma.paymentAccount.findMany.mockResolvedValue([account]);
+      mockCheckEt.verifyReference.mockResolvedValue(
+        validNormalized({
+          provider,
+          checkEtBank: bank,
+          receiverAccount: account.accountNumber,
+          transactionNumber: `TX-${bank}-OK`,
+          verificationId: `TX-${bank}-OK`,
+        }),
+      );
+
+      const result = await service.verifyByReference(
+        `TX-${bank}-OK`,
+        'org-1',
+        'user-1',
+        undefined,
+        provider,
+      );
+
+      expect(result.verified).toBe(true);
+      expect(mockCheckEt.verifyReference).toHaveBeenCalledWith(
+        provider,
+        `TX-${bank}-OK`,
+        expectedAccountArg,
+        expect.any(Number),
+      );
+      const deadlineArg = mockCheckEt.verifyReference.mock.calls[0][3];
+      expect(deadlineArg).toBeGreaterThan(Date.now() - 1000);
+      expect(deadlineArg).toBeLessThanOrEqual(Date.now() + 120_000);
+    },
+  );
+
+  it.each(cases)(
+    'reference: fails closed for $name when receiver account is wrong',
+    async ({ provider, bank, account }) => {
+      mockPrisma.paymentAccount.findMany.mockResolvedValue([account]);
+      mockCheckEt.verifyReference.mockResolvedValue(
+        validNormalized({
+          provider,
+          checkEtBank: bank,
+          receiverAccount: '9999999999999',
+          transactionNumber: `TX-${bank}-WRONG`,
+          verificationId: `TX-${bank}-WRONG`,
+        }),
+      );
+
+      const result = await service.verifyByReference(
+        `TX-${bank}-WRONG`,
+        'org-1',
+        'user-1',
+        undefined,
+        provider,
+      );
+
+      expect(result.verified).toBe(false);
+      expect(result.status).toBe(PaymentStatus.FAILED);
+      expect(result.message).toMatch(/different account/i);
+    },
+  );
+
+  it.each(cases)(
+    'reference: fails closed for $name when receiver account is masked or missing',
+    async ({ provider, bank, account }) => {
+      mockPrisma.paymentAccount.findMany.mockResolvedValue([account]);
+      mockCheckEt.verifyReference.mockResolvedValueOnce(
+        validNormalized({
+          provider,
+          checkEtBank: bank,
+          receiverAccount: '****1234',
+          transactionNumber: `TX-${bank}-MASKED`,
+          verificationId: `TX-${bank}-MASKED`,
+        }),
+      );
+
+      const masked = await service.verifyByReference(
+        `TX-${bank}-MASKED`,
+        'org-1',
+        'user-1',
+        undefined,
+        provider,
+      );
+      expect(masked.verified).toBe(false);
+      expect(masked.message).toMatch(/could not confirm the destination account/i);
+
+      mockPrisma.payment.create.mockClear();
+      mockCheckEt.verifyReference.mockResolvedValueOnce(
+        validNormalized({
+          provider,
+          checkEtBank: bank,
+          receiverAccount: null,
+          transactionNumber: `TX-${bank}-MISSING`,
+          verificationId: `TX-${bank}-MISSING`,
+        }),
+      );
+
+      const missing = await service.verifyByReference(
+        `TX-${bank}-MISSING`,
+        'org-1',
+        'user-1',
+        undefined,
+        provider,
+      );
+      expect(missing.verified).toBe(false);
+      expect(missing.message).toMatch(/could not confirm the destination account/i);
+    },
+  );
+
+  it.each(cases)(
+    'image: verifies $name only when full receiver account matches',
+    async ({ provider, bank, account, imageHint }) => {
+      mockPrisma.paymentAccount.findMany.mockResolvedValue([account]);
+      mockCheckEt.verifyReceiptFile.mockResolvedValue(
+        validNormalized({
+          provider,
+          checkEtBank: bank,
+          receiverAccount: account.accountNumber,
+          transactionNumber: `IMG-${bank}-OK`,
+          verificationId: `IMG-${bank}-OK`,
+        }),
+      );
+
+      const result = await service.verifyByImage(
+        Buffer.from('fake-image'),
+        'image/jpeg',
+        'org-1',
+        'user-1',
+        `receipt ${bank}`,
+      );
+
+      expect(result.verified).toBe(true);
+      expect(mockCheckEt.verifyReceiptFile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          filename: 'capture.jpg',
+          contentType: 'image/jpeg',
+          ...imageHint,
+        }),
+        expect.any(Number),
+      );
+      const deadlineArg = mockCheckEt.verifyReceiptFile.mock.calls[0][1];
+      expect(deadlineArg).toBeGreaterThan(Date.now() - 1000);
+      expect(deadlineArg).toBeLessThanOrEqual(Date.now() + 120_000);
+    },
+  );
+
+  it.each(cases)(
+    'image: fails closed for $name on wrong/masked/missing receiver account',
+    async ({ provider, bank, account }) => {
+      mockPrisma.paymentAccount.findMany.mockResolvedValue([account]);
+
+      mockCheckEt.verifyReceiptFile.mockResolvedValueOnce(
+        validNormalized({
+          provider,
+          checkEtBank: bank,
+          receiverAccount: '9999999999999',
+          transactionNumber: `IMG-${bank}-WRONG`,
+          verificationId: `IMG-${bank}-WRONG`,
+        }),
+      );
+      const wrong = await service.verifyByImage(
+        Buffer.from('fake-image'),
+        'image/jpeg',
+        'org-1',
+        'user-1',
+        'receipt',
+      );
+      expect(wrong.verified).toBe(false);
+      expect(wrong.message).toMatch(/different account/i);
+
+      mockCheckEt.verifyReceiptFile.mockResolvedValueOnce(
+        validNormalized({
+          provider,
+          checkEtBank: bank,
+          receiverAccount: '****1234',
+          transactionNumber: `IMG-${bank}-MASKED`,
+          verificationId: `IMG-${bank}-MASKED`,
+        }),
+      );
+      const masked = await service.verifyByImage(
+        Buffer.from('fake-image'),
+        'image/jpeg',
+        'org-1',
+        'user-1',
+        'receipt',
+      );
+      expect(masked.verified).toBe(false);
+      expect(masked.message).toMatch(/could not confirm the destination account/i);
+
+      mockCheckEt.verifyReceiptFile.mockResolvedValueOnce(
+        validNormalized({
+          provider,
+          checkEtBank: bank,
+          receiverAccount: null,
+          transactionNumber: `IMG-${bank}-MISSING`,
+          verificationId: `IMG-${bank}-MISSING`,
+        }),
+      );
+      const missing = await service.verifyByImage(
+        Buffer.from('fake-image'),
+        'image/jpeg',
+        'org-1',
+        'user-1',
+        'receipt',
+      );
+      expect(missing.verified).toBe(false);
+      expect(missing.message).toMatch(/could not confirm the destination account/i);
+    },
+  );
 });

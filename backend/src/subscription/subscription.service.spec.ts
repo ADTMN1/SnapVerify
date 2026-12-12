@@ -31,10 +31,12 @@ const plan = {
   name: '1 Month',
   price: 1500,
   currency: 'ETB',
-  durationDays: 30,
-  verificationLimit: null,
-  maxUsers: null,
-  maxDevices: null,
+  durationDays: 30 as number | null,
+  durationMonths: null as number | null,
+  isLifetime: false,
+  verificationLimit: null as number | null,
+  maxUsers: null as number | null,
+  maxDevices: null as number | null,
   isActive: true,
   sortOrder: 1,
 };
@@ -281,11 +283,14 @@ describe('SubscriptionService dynamic plan checkout', () => {
     name: 'Promo 2026',
     price: 777,
     currency: 'ETB',
-    durationDays: 45,
-    verificationLimit: 12,
-    maxUsers: 3,
-    maxDevices: 2,
+    durationDays: 45 as number | null,
+    durationMonths: null as number | null,
+    isLifetime: false,
+    verificationLimit: 12 as number | null,
+    maxUsers: 3 as number | null,
+    maxDevices: 2 as number | null,
     isActive: true,
+    sortOrder: 99,
   };
 
   function buildCheckoutService(planOverride = plan) {
@@ -408,10 +413,11 @@ describe('SubscriptionService duration-based expiration', () => {
     durationDays: null as number | null,
     durationMonths: null as number | null,
     isLifetime: false,
-    verificationLimit: null,
-    maxUsers: null,
-    maxDevices: null,
+    verificationLimit: null as number | null,
+    maxUsers: null as number | null,
+    maxDevices: null as number | null,
     isActive: true,
+    sortOrder: 1,
   };
 
   beforeEach(() => {

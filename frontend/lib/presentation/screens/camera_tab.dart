@@ -636,156 +636,192 @@ class _VerifyResultSheet extends ConsumerStatefulWidget {
   ConsumerState<_VerifyResultSheet> createState() => _VerifyResultSheetState();
 }
 
+@visibleForTesting
+class VerifyResultPresentation {
+  final Color color;
+  final IconData icon;
+  final String title;
+  final String subtitle;
+
+  const VerifyResultPresentation({
+    required this.color,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+  });
+}
+
+@visibleForTesting
+VerifyResultPresentation resolveVerifyResultPresentation(PaymentState state) {
+  final result = state.result;
+  final isLoading = state.status == PaymentVerifyStatus.loading;
+
+  Color statusColor;
+  IconData statusIcon;
+  String statusTitle;
+  String statusSubtitle;
+
+  if (isLoading) {
+    // Keep the loading state on the app's accent color (brightGreen) to
+    // match the spinner and the rest of the app's active states.
+    statusColor = AppTokens.accent;
+    statusIcon = Icons.hourglass_top_rounded;
+    statusTitle = 'Verifying Transaction...';
+    statusSubtitle = 'Checking with payment provider...';
+  } else if (state.status == PaymentVerifyStatus.error) {
+    statusColor = AppTokens.warning;
+    statusIcon = Icons.cloud_off_rounded;
+    final msg = state.errorMessage;
+    final isConnectionLost =
+        msg != null &&
+        msg.contains("couldn't confirm the verification result");
+    statusTitle =
+        isConnectionLost ? 'Connection Lost' : 'Verification Unavailable';
+    statusSubtitle =
+        msg ??
+        "Connection lost. We couldn't confirm the verification result. Please check your connection and retry.";
+  } else if (result != null) {
+    switch (result.status) {
+      case VerificationStatus.verified:
+        statusColor = AppTokens.accent;
+        statusIcon = Icons.check_circle_rounded;
+        statusTitle = 'Verified';
+        statusSubtitle = result.message.isNotEmpty
+            ? result.message
+            : 'Payment confirmed';
+        break;
+      case VerificationStatus.alreadyVerified:
+      case VerificationStatus.previouslyVerified:
+        statusColor = AppTokens.accent;
+        statusIcon = Icons.verified_rounded;
+        statusTitle = 'Previously Verified';
+        statusSubtitle = result.message.isNotEmpty
+            ? result.message
+            : 'This receipt was already verified for your business. No new record was created.';
+        break;
+      case VerificationStatus.providerDuplicate:
+        statusColor = AppTokens.warning;
+        statusIcon = Icons.warning_amber_rounded;
+        statusTitle = 'Provider Duplicate';
+        statusSubtitle = result.message.isNotEmpty
+            ? result.message
+            : 'The provider recognizes this receipt, but no matching payment record exists for your business.';
+        break;
+      case VerificationStatus.identityMismatch:
+        statusColor = AppTokens.error;
+        statusIcon = Icons.cancel_rounded;
+        statusTitle = 'Details Do Not Match';
+        statusSubtitle = result.message.isNotEmpty
+            ? result.message
+            : 'The submitted details differ from the original verified payment.';
+        break;
+      case VerificationStatus.recheckFailed:
+        statusColor = AppTokens.warning;
+        statusIcon = Icons.cloud_off_rounded;
+        statusTitle = 'Recheck Inconclusive';
+        statusSubtitle = result.message.isNotEmpty
+            ? result.message
+            : 'The previous payment could not be re-confirmed. Please try again.';
+        break;
+      case VerificationStatus.needsReview:
+        statusColor = AppTokens.warning;
+        statusIcon = Icons.rate_review_rounded;
+        statusTitle = 'Needs Review';
+        statusSubtitle = result.message.isNotEmpty
+            ? result.message
+            : 'This receipt needs manual review. Contact support with your receipt.';
+        break;
+      case VerificationStatus.failed:
+        statusColor = AppTokens.error;
+        statusIcon = Icons.cancel_rounded;
+        statusTitle = 'Verification Failed';
+        statusSubtitle = result.message.isNotEmpty
+            ? result.message
+            : 'Unable to verify payment. Please check the details and try again.';
+        break;
+      case VerificationStatus.providerUnavailable:
+        statusColor = AppTokens.warning;
+        statusIcon = Icons.cloud_off_rounded;
+        statusTitle = 'Provider Unavailable';
+        statusSubtitle = result.message.isNotEmpty
+            ? result.message
+            : 'Verification service is temporarily unavailable. Please try again in a few minutes.';
+        break;
+      case VerificationStatus.quotaExhausted:
+        statusColor = AppTokens.warning;
+        statusIcon = Icons.report_problem_rounded;
+        statusTitle = 'Verification Quota Exhausted';
+        statusSubtitle = result.message.isNotEmpty
+            ? result.message
+            : 'Verification quota exhausted. Please contact your administrator.';
+        break;
+      case VerificationStatus.providerConfigError:
+        statusColor = AppTokens.warning;
+        statusIcon = Icons.settings_suggest_rounded;
+        statusTitle = 'Verification Misconfigured';
+        statusSubtitle = result.message.isNotEmpty
+            ? result.message
+            : 'Payment verification is temporarily misconfigured. Please contact your administrator.';
+        break;
+      case VerificationStatus.paymentAccountNotConfigured:
+        statusColor = AppTokens.warning;
+        statusIcon = Icons.account_balance_wallet_outlined;
+        statusTitle = 'Payment Account Not Configured';
+        statusSubtitle = result.message.isNotEmpty
+            ? result.message
+            : 'No receiving account is configured for this payment provider. Add it in settings, or verify against your registered bank account.';
+        break;
+      case VerificationStatus.providerUndetected:
+        statusColor = AppTokens.warning;
+        statusIcon = Icons.help_outline_rounded;
+        statusTitle = 'Provider Not Detected';
+        statusSubtitle = result.message.isNotEmpty
+            ? result.message
+            : 'Could not determine the payment provider from this receipt. Please select the provider and try again.';
+        break;
+      case VerificationStatus.unsupportedProvider:
+        statusColor = AppTokens.warning;
+        statusIcon = Icons.block_rounded;
+        statusTitle = 'Unsupported Provider';
+        statusSubtitle = result.message.isNotEmpty
+            ? result.message
+            : 'This payment provider is not supported. Please use a supported provider.';
+        break;
+      case VerificationStatus.pending:
+        statusColor = AppTokens.warning;
+        statusIcon = Icons.hourglass_bottom_rounded;
+        statusTitle = 'Pending';
+        statusSubtitle = result.message.isNotEmpty
+            ? result.message
+            : 'Verification is still pending. Please try again shortly.';
+        break;
+    }
+  } else {
+    statusColor = AppTokens.inkMuted;
+    statusIcon = Icons.help_outline_rounded;
+    statusTitle = 'No Result';
+    statusSubtitle = 'No verification data was returned.';
+  }
+
+  return VerifyResultPresentation(
+    color: statusColor,
+    icon: statusIcon,
+    title: statusTitle,
+    subtitle: statusSubtitle,
+  );
+}
+
 class _VerifyResultSheetState extends ConsumerState<_VerifyResultSheet> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(paymentProvider);
     final result = state.result;
     final isLoading = state.status == PaymentVerifyStatus.loading;
-
-    Color statusColor;
-    IconData statusIcon;
-    String statusTitle;
-    String statusSubtitle;
-
-    if (isLoading) {
-      // Keep the loading state on the app's accent color (brightGreen) to
-      // match the spinner and the rest of the app's active states.
-      statusColor = AppTokens.accent;
-      statusIcon = Icons.hourglass_top_rounded;
-      statusTitle = 'Verifying Transaction...';
-      statusSubtitle = 'Checking with payment provider...';
-    } else if (state.status == PaymentVerifyStatus.error) {
-      statusColor = AppTokens.warning;
-      statusIcon = Icons.cloud_off_rounded;
-      statusTitle = 'Verification Unavailable';
-      statusSubtitle =
-          state.errorMessage ??
-          'Verification service is temporarily unavailable. Please try again in a few minutes.';
-    } else if (result != null) {
-      switch (result.status) {
-        case VerificationStatus.verified:
-          statusColor = AppTokens.accent;
-          statusIcon = Icons.check_circle_rounded;
-          statusTitle = 'Verified';
-          statusSubtitle = result.message.isNotEmpty
-              ? result.message
-              : 'Payment confirmed';
-          break;
-        case VerificationStatus.alreadyVerified:
-        case VerificationStatus.previouslyVerified:
-          statusColor = AppTokens.accent;
-          statusIcon = Icons.verified_rounded;
-          statusTitle = 'Previously Verified';
-          statusSubtitle = result.message.isNotEmpty
-              ? result.message
-              : 'This receipt was already verified for your business. No new record was created.';
-          break;
-        case VerificationStatus.providerDuplicate:
-          statusColor = AppTokens.warning;
-          statusIcon = Icons.warning_amber_rounded;
-          statusTitle = 'Provider Duplicate';
-          statusSubtitle = result.message.isNotEmpty
-              ? result.message
-              : 'The provider recognizes this receipt, but no matching payment record exists for your business.';
-          break;
-        case VerificationStatus.identityMismatch:
-          statusColor = AppTokens.error;
-          statusIcon = Icons.cancel_rounded;
-          statusTitle = 'Details Do Not Match';
-          statusSubtitle = result.message.isNotEmpty
-              ? result.message
-              : 'The submitted details differ from the original verified payment.';
-          break;
-        case VerificationStatus.recheckFailed:
-          statusColor = AppTokens.warning;
-          statusIcon = Icons.cloud_off_rounded;
-          statusTitle = 'Recheck Inconclusive';
-          statusSubtitle = result.message.isNotEmpty
-              ? result.message
-              : 'The previous payment could not be re-confirmed. Please try again.';
-          break;
-        case VerificationStatus.needsReview:
-          statusColor = AppTokens.warning;
-          statusIcon = Icons.rate_review_rounded;
-          statusTitle = 'Needs Review';
-          statusSubtitle = result.message.isNotEmpty
-              ? result.message
-              : 'This receipt needs manual review. Contact support with your receipt.';
-          break;
-        case VerificationStatus.failed:
-          statusColor = AppTokens.error;
-          statusIcon = Icons.cancel_rounded;
-          statusTitle = 'Verification Failed';
-          statusSubtitle = result.message.isNotEmpty
-              ? result.message
-              : 'Unable to verify payment. Please check the details and try again.';
-          break;
-        case VerificationStatus.providerUnavailable:
-          statusColor = AppTokens.warning;
-          statusIcon = Icons.cloud_off_rounded;
-          statusTitle = 'Provider Unavailable';
-          statusSubtitle = result.message.isNotEmpty
-              ? result.message
-              : 'Verification service is temporarily unavailable. Please try again in a few minutes.';
-          break;
-        case VerificationStatus.quotaExhausted:
-          statusColor = AppTokens.warning;
-          statusIcon = Icons.report_problem_rounded;
-          statusTitle = 'Verification Quota Exhausted';
-          statusSubtitle = result.message.isNotEmpty
-              ? result.message
-              : 'Verification quota exhausted. Please contact your administrator.';
-          break;
-        case VerificationStatus.providerConfigError:
-          statusColor = AppTokens.warning;
-          statusIcon = Icons.settings_suggest_rounded;
-          statusTitle = 'Verification Misconfigured';
-          statusSubtitle = result.message.isNotEmpty
-              ? result.message
-              : 'Payment verification is temporarily misconfigured. Please contact your administrator.';
-          break;
-        case VerificationStatus.paymentAccountNotConfigured:
-          statusColor = AppTokens.warning;
-          statusIcon = Icons.account_balance_wallet_outlined;
-          statusTitle = 'Payment Account Not Configured';
-          statusSubtitle = result.message.isNotEmpty
-              ? result.message
-              : 'No receiving account is configured for this payment provider. Add it in settings, or verify against your registered bank account.';
-          break;
-        case VerificationStatus.providerUndetected:
-          statusColor = AppTokens.warning;
-          statusIcon = Icons.help_outline_rounded;
-          statusTitle = 'Provider Not Detected';
-          statusSubtitle = result.message.isNotEmpty
-              ? result.message
-              : 'Could not determine the payment provider from this receipt. Please select the provider and try again.';
-          break;
-        case VerificationStatus.unsupportedProvider:
-          statusColor = AppTokens.warning;
-          statusIcon = Icons.block_rounded;
-          statusTitle = 'Unsupported Provider';
-          statusSubtitle = result.message.isNotEmpty
-              ? result.message
-              : 'The selected payment provider is not supported.';
-          break;
-        case VerificationStatus.pending:
-          // Unknown/unrecognized backend verdicts land here too — they must
-          // never be presented as a definitive "Invalid Transaction".
-          statusColor = AppTokens.info;
-          statusIcon = Icons.hourglass_top_rounded;
-          statusTitle = 'Pending Verification';
-          statusSubtitle = result.message.isNotEmpty
-              ? result.message
-              : 'Verification result could not be determined. Please check the history tab.';
-          break;
-      }
-    } else {
-      statusColor = AppTokens.inkMuted;
-      statusIcon = Icons.info_rounded;
-      statusTitle = 'No Result';
-      statusSubtitle = '';
-    }
+    final presentation = resolveVerifyResultPresentation(state);
+    final statusColor = presentation.color;
+    final statusIcon = presentation.icon;
+    final statusTitle = presentation.title;
+    final statusSubtitle = presentation.subtitle;
 
     return Container(
       decoration: const BoxDecoration(

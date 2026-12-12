@@ -351,16 +351,16 @@ describe('Stage 1 — receiving-account matching', () => {
   };
 
   const matched = (svc: PaymentService, raw: any, acct: any) =>
-    (svc as any)._isPaymentToAccount(raw, acct) as boolean;
+    (svc as any)._isPaymentToAccount(raw, acct) as 'MATCH' | 'MISMATCH' | 'INSUFFICIENT';
 
-  it('approves on exact suffix equality', () => {
-    expect(matched(service, validUpstreamRaw(), account())).toBe(true);
+  it('does not approve on suffix-only evidence when full receiver account is missing', () => {
+    expect(matched(service, validUpstreamRaw(), account())).toBe('INSUFFICIENT');
   });
 
-  it('hard-rejects on suffix mismatch even when the receiver name matches', () => {
+  it('fails closed on suffix-only conflict without full receiver account (not a confirmed mismatch)', () => {
     expect(
       matched(service, validUpstreamRaw({ suffix: '9999' }), account()),
-    ).toBe(false);
+    ).toBe('INSUFFICIENT');
   });
 
   it('hard-rejects when the upstream provider disagrees with the registered account', () => {
@@ -370,7 +370,7 @@ describe('Stage 1 — receiving-account matching', () => {
         validUpstreamRaw({ provider: PaymentProvider.TELEBIRR }),
         account(),
       ),
-    ).toBe(false);
+    ).toBe('MISMATCH');
   });
 
   it('matches full receiving-account numbers via the stored hash', () => {
@@ -386,7 +386,7 @@ describe('Stage 1 — receiving-account matching', () => {
         validUpstreamRaw({ suffix: null, accountNumber: normalized }),
         acct,
       ),
-    ).toBe(true);
+    ).toBe('MATCH');
   });
 
   it('rejects when full receiving-account numbers differ (hash compare)', () => {
@@ -401,7 +401,7 @@ describe('Stage 1 — receiving-account matching', () => {
         validUpstreamRaw({ suffix: null, accountNumber: '1000516329999' }),
         acct,
       ),
-    ).toBe(false);
+    ).toBe('MISMATCH');
   });
 
   it('treats a legacy plain SHA-256 hash as unusable and falls back to plaintext compare', () => {
@@ -420,7 +420,7 @@ describe('Stage 1 — receiving-account matching', () => {
         validUpstreamRaw({ suffix: null, accountNumber: '1000516323381' }),
         acct,
       ),
-    ).toBe(true);
+    ).toBe('MATCH');
     // And a genuinely different number is still rejected.
     expect(
       matched(
@@ -428,7 +428,7 @@ describe('Stage 1 — receiving-account matching', () => {
         validUpstreamRaw({ suffix: null, accountNumber: '1000516329999' }),
         acct,
       ),
-    ).toBe(false);
+    ).toBe('MISMATCH');
   });
 
   it('still supports the legacy plaintext full-number comparison until backfill runs', () => {
@@ -439,10 +439,10 @@ describe('Stage 1 — receiving-account matching', () => {
         validUpstreamRaw({ suffix: null, accountNumber: '1000 5163-23381' }),
         acct,
       ),
-    ).toBe(true);
+    ).toBe('MATCH');
   });
 
-  it('accepts a masked upstream number whose tail equals the registered suffix', () => {
+  it('fails closed for masked upstream number even when tail equals registered suffix', () => {
     const acct = account({ accountNumber: '1000516323381' });
     expect(
       matched(
@@ -454,10 +454,10 @@ describe('Stage 1 — receiving-account matching', () => {
         }),
         acct,
       ),
-    ).toBe(true);
+    ).toBe('INSUFFICIENT');
   });
 
-  it('rejects a masked upstream number with a non-matching tail', () => {
+  it('fails closed for masked upstream number with a non-matching tail (not a confirmed mismatch)', () => {
     const acct = account({ accountNumber: '1000516323381' });
     expect(
       matched(
@@ -469,13 +469,12 @@ describe('Stage 1 — receiving-account matching', () => {
         }),
         acct,
       ),
-    ).toBe(false);
+    ).toBe('INSUFFICIENT');
   });
 
-  it('rejects approval when only two masked tail digits match an unrelated account', () => {
+  it('fails closed when only two masked tail digits match an unrelated account', () => {
     // Registered suffix '3381'; provider returns masked tail '81' (two ending
-    // digits). Two digits are partial evidence an unrelated account could
-    // share, so it must not approve.
+    // digits). Partial evidence must not approve.
     const acct = account({ suffix: '3381', accountNumber: null });
     expect(
       matched(
@@ -487,10 +486,10 @@ describe('Stage 1 — receiving-account matching', () => {
         }),
         acct,
       ),
-    ).toBe(false);
+    ).toBe('INSUFFICIENT');
   });
 
-  it('still approves when the masked tail equals the full registered suffix', () => {
+  it('fails closed when masked tail equals the full registered suffix (still partial evidence)', () => {
     const acct = account({ accountNumber: '1000516323381' });
     expect(
       matched(
@@ -502,10 +501,10 @@ describe('Stage 1 — receiving-account matching', () => {
         }),
         acct,
       ),
-    ).toBe(true);
+    ).toBe('INSUFFICIENT');
   });
 
-  it('approves a wallet via a four-digit non-exact partial masked tail', () => {
+  it('fails closed for wallet masked tail even when it matches the registered phone', () => {
     const acct = account({ suffix: null, accountNumber: '0986006897' });
     expect(
       matched(
@@ -517,10 +516,10 @@ describe('Stage 1 — receiving-account matching', () => {
         }),
         acct,
       ),
-    ).toBe(true);
+    ).toBe('INSUFFICIENT');
   });
 
-  it('rejects a wallet when only two masked tail digits match', () => {
+  it('fails closed for wallet masked tail mismatch (not a confirmed wrong account)', () => {
     const acct = account({ suffix: null, accountNumber: '0986006897' });
     expect(
       matched(
@@ -532,10 +531,10 @@ describe('Stage 1 — receiving-account matching', () => {
         }),
         acct,
       ),
-    ).toBe(false);
+    ).toBe('INSUFFICIENT');
   });
 
-  it('accepts EXACT receiver-name equality when no number evidence exists', () => {
+  it('does not approve on receiver-name equality alone when no number evidence exists', () => {
     const acct = account({ suffix: null, accountNumber: null });
     expect(
       matched(
@@ -543,7 +542,7 @@ describe('Stage 1 — receiving-account matching', () => {
         validUpstreamRaw({ suffix: null, receiver: 'Test Business' }),
         acct,
       ),
-    ).toBe(true);
+    ).toBe('INSUFFICIENT');
   });
 
   it('REJECTS receiver-name substring matches (removed vector)', () => {
@@ -554,11 +553,11 @@ describe('Stage 1 — receiving-account matching', () => {
         validUpstreamRaw({ suffix: null, receiver: 'Test Business PLC' }),
         acct,
       ),
-    ).toBe(false);
+    ).toBe('INSUFFICIENT');
   });
 
   it('rejects an unsuccessful upstream result regardless of evidence', () => {
-    expect(matched(service, { success: false }, account())).toBe(false);
+    expect(matched(service, { success: false }, account())).toBe('INSUFFICIENT');
   });
 
   it('never sends a client-supplied suffix upstream; registered data only', async () => {

@@ -499,6 +499,88 @@ describe('CheckEtService HTTP layer (mocked transport — no real API calls)', (
     );
     expect(result.success).toBe(false);
   });
+
+  it('fails closed when a 200 success envelope is missing receipt/data', async () => {
+    const svc = await build();
+
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        success: true,
+        exists: true,
+        duplicate: false,
+        data: { bank: 'cbe', transaction_number: 'FT26144SG2ST' },
+      }),
+    );
+    const missingReceipt = await svc.verifyReference(
+      PaymentProvider.CBE,
+      'FT26144SG2ST',
+      null,
+    );
+    expect(missingReceipt.success).toBe(false);
+    expect(missingReceipt.transactionNumber).toBe('FT26144SG2ST');
+    expect(missingReceipt.receiverAccount).toBeNull();
+    expect(missingReceipt.amount).toBeNull();
+    expect(missingReceipt.currency).toBeNull();
+
+    mockFetch.mockResolvedValueOnce({
+      status: 200,
+      text: async () =>
+        JSON.stringify({
+          success: true,
+          exists: true,
+          duplicate: false,
+        }),
+    });
+    const missingData = await svc.verifyReference(
+      PaymentProvider.CBE,
+      'FT26144SG2ST',
+      null,
+    );
+    expect(missingData.success).toBe(false);
+    expect(missingData.transactionNumber).toBeNull();
+    expect(missingData.receiverAccount).toBeNull();
+    expect(missingData.amount).toBeNull();
+  });
+
+  it('normalizes null/malformed receipt fields without treating them as verified', async () => {
+    const svc = await build();
+    mockFetch.mockResolvedValue(
+      jsonResponse({
+        success: true,
+        exists: true,
+        duplicate: false,
+        data: {
+          bank: 'cbe',
+          transaction_number: null,
+          verification_id: null,
+          receipt: {
+            status: 'completed',
+            amount: null,
+            currency: null,
+            receiver_account: null,
+            receiver_name: null,
+            payer_name: null,
+            payer_account: null,
+            transaction_date: null,
+          },
+        },
+      }),
+    );
+
+    const result = await svc.verifyReference(
+      PaymentProvider.CBE,
+      'FT26144SG2ST',
+      null,
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.transactionNumber).toBeNull();
+    expect(result.amount).toBeNull();
+    expect(result.currency).toBeNull();
+    expect(result.receiverAccount).toBeNull();
+    expect(result.receiver).toBeNull();
+    expect(result.transactionDate).toBeNull();
+  });
 });
 
 describe('CheckEtService total verification deadline', () => {

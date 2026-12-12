@@ -28,6 +28,19 @@ const SUFFIX_LENGTHS: Partial<Record<PaymentProvider, number>> = {
   [PaymentProvider.ABYSSINIA]: 5,
 };
 
+const ACCOUNT_NUMBER_REQUIRED_PROVIDERS = new Set<PaymentProvider>([
+  PaymentProvider.TELEBIRR,
+]);
+
+function isEthiopianMobileNumber(normalized: string): boolean {
+  return /^0[97]\d{8}$/.test(normalized);
+}
+
+function providerLabel(provider: PaymentProvider): string {
+  if (provider === PaymentProvider.TELEBIRR) return 'Telebirr';
+  return provider;
+}
+
 @Injectable()
 export class PaymentAccountService {
   private readonly logger = new Logger(PaymentAccountService.name);
@@ -55,6 +68,74 @@ export class PaymentAccountService {
     return computeAccountNumberHash(accountNumber, this.accountHashSecret);
   }
 
+  private normalizeAccountInput(
+    accountNumber: string | null | undefined,
+  ): string | null {
+    if (accountNumber == null) return null;
+    return normalizeAccountNumber(accountNumber);
+  }
+
+  private validateAccountNumber(
+    provider: PaymentProvider,
+    accountNumber: string | null | undefined,
+    options?: { required?: boolean },
+  ): string | null {
+    const required =
+      options?.required ?? ACCOUNT_NUMBER_REQUIRED_PROVIDERS.has(provider);
+    const normalized = this.normalizeAccountInput(accountNumber);
+
+    if (!normalized) {
+      if (required) {
+        if (provider === PaymentProvider.TELEBIRR) {
+          throw new BadRequestException(
+            'Telebirr accounts require a valid Telebirr phone number (09XXXXXXXX, 2519XXXXXXXX, or +2519XXXXXXXX).',
+          );
+        }
+        const length = SUFFIX_LENGTHS[provider];
+        if (length) {
+          throw new BadRequestException(
+            `${provider} accounts require an account number with at least ${length} digits.`,
+          );
+        }
+        throw new BadRequestException(
+          `${providerLabel(provider)} accounts require an account number.`,
+        );
+      }
+      if (accountNumber != null && String(accountNumber).trim().length > 0) {
+        // Preserve fail-closed behavior for malformed non-empty values on
+        // providers with explicit rules; otherwise keep existing permissive
+        // behavior for providers without a verified rule.
+        if (SUFFIX_LENGTHS[provider]) {
+          throw new BadRequestException(
+            `${provider} accounts require an account number with at least ${SUFFIX_LENGTHS[provider]} digits.`,
+          );
+        }
+      }
+      return null;
+    }
+
+    if (provider === PaymentProvider.TELEBIRR) {
+      if (!isEthiopianMobileNumber(normalized)) {
+        throw new BadRequestException(
+          'Telebirr accounts require a valid phone number (09XXXXXXXX, 2519XXXXXXXX, or +2519XXXXXXXX).',
+        );
+      }
+      return normalized;
+    }
+
+    const length = SUFFIX_LENGTHS[provider];
+    if (length) {
+      const digits = normalized.replace(/\D/g, '');
+      if (digits.length < length) {
+        throw new BadRequestException(
+          `${provider} accounts require an account number with at least ${length} digits.`,
+        );
+      }
+    }
+
+    return normalized;
+  }
+
   /**
    * Derive the suffix from the registered account number. The suffix is
    * internal metadata for local matching — never accepted from the client.
@@ -66,8 +147,10 @@ export class PaymentAccountService {
     const length = SUFFIX_LENGTHS[provider];
     if (!length) return null;
 
-    const normalized = normalizeAccountNumber(accountNumber);
-    const digits = normalized?.replace(/\D/g, '') ?? '';
+    const normalized = this.validateAccountNumber(provider, accountNumber, {
+      required: true,
+    });
+    const digits = (normalized ?? '').replace(/\D/g, '');
     if (digits.length < length) {
       throw new BadRequestException(
         `${provider} accounts require an account number with at least ${length} digits.`,
@@ -99,7 +182,11 @@ export class PaymentAccountService {
 
     await this.assertBranchInOrganization(organizationId, dto.branchId);
 
-    const suffix = this.deriveSuffix(dto.provider, dto.accountNumber);
+    const normalizedAccountNumber = this.validateAccountNumber(
+      dto.provider,
+      dto.accountNumber,
+    );
+    const suffix = this.deriveSuffix(dto.provider, normalizedAccountNumber);
 
     try {
       // Check if account already exists for this organization/provider/branch combination
@@ -118,10 +205,10 @@ export class PaymentAccountService {
         const account = await this.prisma.paymentAccount.update({
           where: { id: existingAccount.id },
           data: {
-            accountNumber: dto.accountNumber,
+            accountNumber: normalizedAccountNumber,
             // Stage 1: hash is stored alongside so matching can use hashed
             // comparison; plaintext column retained for legacy backfill.
-            accountNumberHash: this.hashAccountNumber(dto.accountNumber),
+            accountNumberHash: this.hashAccountNumber(normalizedAccountNumber),
             suffix,
             accountHolderName: dto.accountHolderName,
             isActive: true,
@@ -142,8 +229,8 @@ export class PaymentAccountService {
                 organizationId,
                 publicId: generatePublicId(),
                 provider: dto.provider,
-                accountNumber: dto.accountNumber,
-                accountNumberHash: this.hashAccountNumber(dto.accountNumber),
+                accountNumber: normalizedAccountNumber,
+                accountNumberHash: this.hashAccountNumber(normalizedAccountNumber),
                 suffix,
                 accountHolderName: dto.accountHolderName,
                 branchId: dto.branchId,
@@ -165,6 +252,7 @@ export class PaymentAccountService {
         );
       }
     } catch (err) {
+      if (err instanceof BadRequestException) throw err;
       const errorMessage = err instanceof Error ? err.message : String(err);
       this.logger.error(`[create] DB error: ${errorMessage}`);
       throw new BadRequestException(
@@ -259,22 +347,68 @@ export class PaymentAccountService {
     // Compute all derived values before writing so a bad account number
     // cannot leave a partially updated set of accounts behind.
     const updates = existingAccounts.map((current) => {
+      const existingNormalized = this.normalizeAccountInput(current.accountNumber);
+      const nextNormalized = accountNumberChanged
+        ? this.validateAccountNumber(nextProvider, dto.accountNumber, {
+            required: false,
+          })
+        : existingNormalized;
+
+      if (accountNumberChanged) {
+        const provided = String(dto.accountNumber ?? '').trim();
+        if (!provided) {
+          if (
+            ACCOUNT_NUMBER_REQUIRED_PROVIDERS.has(nextProvider) ||
+            SUFFIX_LENGTHS[nextProvider]
+          ) {
+            throw new BadRequestException(
+              `${providerLabel(nextProvider)} account number cannot be cleared. Enter a valid account number.`,
+            );
+          }
+          // Preserve existing behavior for providers without a verified rule.
+        } else if (!nextNormalized) {
+          throw new BadRequestException(
+            `${providerLabel(nextProvider)} account number is invalid.`,
+          );
+        }
+      }
+
+      if (
+        ACCOUNT_NUMBER_REQUIRED_PROVIDERS.has(nextProvider) &&
+        !nextNormalized
+      ) {
+        throw new BadRequestException(
+          `${providerLabel(nextProvider)} accounts require a valid phone number.`,
+        );
+      }
+
       const effectiveAccountNumber = accountNumberChanged
-        ? dto.accountNumber
+        ? nextNormalized
         : current.accountNumber;
+      const validatedEffective = this.validateAccountNumber(
+        nextProvider,
+        effectiveAccountNumber,
+        { required: ACCOUNT_NUMBER_REQUIRED_PROVIDERS.has(nextProvider) },
+      );
+
       return {
         id: current.id,
         data: {
           ...dto,
+          ...(accountNumberChanged ? { accountNumber: validatedEffective } : {}),
           // Stage 1: keep the hash in sync when the account number changes.
           ...(accountNumberChanged
-            ? { accountNumberHash: this.hashAccountNumber(dto.accountNumber) }
+            ? {
+                accountNumberHash: this.hashAccountNumber(
+                  validatedEffective,
+                ),
+              }
             : {}),
           // Leave a stored suffix untouched for unrelated edits; recompute it
           // only when the account number or provider actually changes.
           ...(accountNumberChanged || providerChanged
             ? {
-                suffix: this.deriveSuffix(nextProvider, effectiveAccountNumber),
+                suffix: this.deriveSuffix(nextProvider, validatedEffective),
               }
             : {}),
         },

@@ -966,6 +966,19 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       onTap: () => _setMode(!_isSignUp),
     );
   }
+
+  Widget _buildInvitationLine() {
+    final l10n = AppLocalizations.of(context)!;
+    return AuthBottomLine(
+      prompt: l10n.receivedInvitation,
+      action: l10n.activateInvitation,
+      onTap: () {
+        Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const ActivateInvitationScreen()),
+        );
+      },
+    );
+  }
 }
 
 class _InputBox extends AuthTextField {

@@ -45,10 +45,12 @@ void main() {
     });
 
     test('recheck statuses map distinctly', () {
-      expect(
-        VerificationResult.fromJson(payload('PROVIDER_DUPLICATE')).status,
-        VerificationStatus.providerDuplicate,
+      final providerDuplicate = VerificationResult.fromJson(
+        payload('PROVIDER_DUPLICATE'),
       );
+      expect(providerDuplicate.status, VerificationStatus.providerDuplicate);
+      expect(providerDuplicate.isSuccess, isFalse);
+      expect(providerDuplicate.isProviderOutage, isFalse);
       expect(
         VerificationResult.fromJson(payload('IDENTITY_MISMATCH')).status,
         VerificationStatus.identityMismatch,

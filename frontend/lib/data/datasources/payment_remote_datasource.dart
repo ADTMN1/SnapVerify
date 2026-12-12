@@ -16,14 +16,15 @@ class PaymentRemoteDatasource {
   // default 120 s; each provider attempt is capped at the remaining budget
   // inside CheckEtService). The client timeout must stay ABOVE that total
   // deadline plus headroom for the final DB write, or it gives up while the
-  // backend is still legitimately working — hence the 150 s fallback.
+  // backend is still legitimately working.
   //
-  // Override when raising the backend deadline, e.g.:
+  // Default 180s covers the backend default (45s x 3 attempts + backoff) with
+  // margin. Override when raising backend CHECK_ET_TIMEOUT_MS / VERIFY_TOTAL_DEADLINE_MS, e.g.:
   //   --dart-define=VERIFY_TIMEOUT_SECONDS=370
   static final Duration _timeout = Duration(seconds: _verifyTimeoutSeconds);
 
   static int get _verifyTimeoutSeconds {
-    const fallback = 150;
+    const fallback = 180;
     final parsed = int.tryParse(
       const String.fromEnvironment('VERIFY_TIMEOUT_SECONDS', defaultValue: ''),
     );

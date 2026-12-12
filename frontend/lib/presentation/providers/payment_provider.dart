@@ -1,6 +1,9 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
-import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 import '../../data/datasources/payment_remote_datasource.dart';
 import '../../domain/entities/verification_result.dart';
 import 'auth_provider.dart';
@@ -44,50 +47,76 @@ class PaymentNotifier extends StateNotifier<PaymentState> {
 
   PaymentNotifier(this.ref) : super(const PaymentState());
 
-  String? _getToken() => ref.read(authNotifierProvider).tokens?.accessToken;
+  static const _maxRecoveryAttempts = 2;
+  static const _recoveryDelay = Duration(milliseconds: 1200);
 
   Future<String?> _freshToken() =>
       ref.read(authNotifierProvider.notifier).ensureFreshAccessToken();
 
-  /// Refresh the access token silently, returns the new token.
-  /// Sets error state and returns null if the refresh token is also expired.
-  Future<String?> _refreshToken() async {
-    debugPrint('[PaymentProvider] access token expired — refreshing');
-    try {
-      final newTokens = await ref
-          .read(authNotifierProvider.notifier)
-          .silentRefresh();
-      if (newTokens == null) {
-        state = state.copyWith(
-          status: PaymentVerifyStatus.error,
-          errorMessage: 'Session expired — please log in again',
-        );
-        return null;
-      }
-      debugPrint('[PaymentProvider] token refreshed successfully');
-      return newTokens.accessToken;
-    } catch (e) {
-      debugPrint('[PaymentProvider] token refresh failed: $e');
-      state = state.copyWith(
-        status: PaymentVerifyStatus.error,
-        errorMessage: 'Session expired — please log in again',
-      );
-      return null;
-    }
-  }
-
-  bool _is401(Object e) {
+  bool _isSessionExpired(Object e) {
     final msg = e.toString();
     return msg.contains('401') ||
         msg.contains('Invalid or expired token') ||
-        msg.contains('Unauthorized');
+        msg.contains('Unauthorized') ||
+        msg.toLowerCase().contains('session expired');
+  }
+
+  bool _isUncertainTransportError(Object e) {
+    if (e is TimeoutException || e is SocketException || e is http.ClientException) {
+      return true;
+    }
+    final msg = e.toString().toLowerCase();
+    return msg.contains('timed out') ||
+        msg.contains('timeout') ||
+        msg.contains('socketexception') ||
+        msg.contains('failed host lookup') ||
+        msg.contains('connection reset') ||
+        msg.contains('connection closed') ||
+        msg.contains('connection aborted') ||
+        msg.contains('network is unreachable') ||
+        msg.contains('software caused connection abort') ||
+        msg.contains('broken pipe');
+  }
+
+  Future<VerificationResult?> _recoverReferenceResult({
+    required String accessToken,
+    required String referenceNumber,
+    double? amount,
+    String? provider,
+    String? suffix,
+  }) async {
+    final ds = ref.read(paymentDatasourceProvider);
+    for (var attempt = 0; attempt < _maxRecoveryAttempts; attempt++) {
+      if (attempt > 0) {
+        await Future<void>.delayed(_recoveryDelay);
+      }
+      try {
+        return await ds.verifyByReference(
+          accessToken: accessToken,
+          referenceNumber: referenceNumber,
+          amount: amount,
+          provider: provider,
+          suffix: suffix,
+        );
+      } catch (e) {
+        if (_isSessionExpired(e)) rethrow;
+        if (_isUncertainTransportError(e)) {
+          debugPrint(
+            '[PaymentProvider] recovery attempt ${attempt + 1} failed with uncertain transport: $e',
+          );
+          continue;
+        }
+        rethrow;
+      }
+    }
+    return null;
   }
 
   /// Verify from captured image bytes. [ocrText] is the on-device OCR text
   /// of the receipt (required by the provider for image verification; the
   /// backend rejects image uploads without it).
   Future<void> verifyImage(Uint8List imageBytes, {String? ocrText}) async {
-    var token = await _freshToken();
+    final token = await _freshToken();
     debugPrint(
       '[PaymentProvider] verifyImage token=${token != null ? "present" : "MISSING"}',
     );
@@ -107,32 +136,11 @@ class PaymentNotifier extends StateNotifier<PaymentState> {
 
     try {
       final ds = ref.read(paymentDatasourceProvider);
-
-      VerificationResult result;
-      try {
-        result = await ds.verifyByImage(
-          accessToken: token,
-          imageBytes: imageBytes,
-          ocrText: ocrText,
-        );
-      } catch (e) {
-        // On 401, refresh token once and retry
-        if (_is401(e)) {
-          debugPrint(
-            '[PaymentProvider] verifyImage got 401 — refreshing token and retrying',
-          );
-          token = await _refreshToken();
-          if (token == null) return; // refresh failed, error state already set
-          result = await ds.verifyByImage(
-            accessToken: token,
-            imageBytes: imageBytes,
-            ocrText: ocrText,
-          );
-        } else {
-          rethrow;
-        }
-      }
-
+      final result = await ds.verifyByImage(
+        accessToken: token,
+        imageBytes: imageBytes,
+        ocrText: ocrText,
+      );
       debugPrint(
         '[PaymentProvider] verifyImage success verified=${result.verified}',
       );
@@ -142,10 +150,26 @@ class PaymentNotifier extends StateNotifier<PaymentState> {
       );
       ref.invalidate(reportSummaryProvider);
       ref.invalidate(notificationsProvider);
-    } catch (e, st) {
+    } catch (e) {
       debugPrint('[PaymentProvider] verifyImage error: $e');
+      if (_isSessionExpired(e)) {
+        state = state.copyWith(
+          status: PaymentVerifyStatus.error,
+          errorMessage: 'Session expired — please log in again',
+        );
+        return;
+      }
+      if (_isUncertainTransportError(e)) {
+        // No trustworthy pre-provider reference exists for image/PDF scans.
+        // Do not guess or mark success locally.
+        state = state.copyWith(
+          status: PaymentVerifyStatus.error,
+          errorMessage:
+              "Connection lost. We couldn't confirm the verification result. Please check your connection and retry.",
+        );
+        return;
+      }
       final msg = e.toString().replaceFirst('Exception: ', '');
-      // Provider outages must never be surfaced as an invalid receipt.
       state = state.copyWith(
         status: PaymentVerifyStatus.error,
         errorMessage: msg,
@@ -160,9 +184,9 @@ class PaymentNotifier extends StateNotifier<PaymentState> {
     String? provider,
     String? suffix,
   }) async {
-    var token = await _freshToken();
+    final token = await _freshToken();
     debugPrint(
-      '[PaymentProvider] verifyReference ref=$referenceNumber provider=$provider suffix=$suffix token=${token != null ? "present" : "MISSING"}',
+      '[PaymentProvider] verifyReference provider=$provider hasSuffix=${suffix != null && suffix.isNotEmpty} token=${token != null ? "present" : "MISSING"}',
     );
 
     if (token == null) {
@@ -177,36 +201,13 @@ class PaymentNotifier extends StateNotifier<PaymentState> {
 
     try {
       final ds = ref.read(paymentDatasourceProvider);
-
-      VerificationResult result;
-      try {
-        result = await ds.verifyByReference(
-          accessToken: token,
-          referenceNumber: referenceNumber,
-          amount: amount,
-          provider: provider,
-          suffix: suffix,
-        );
-      } catch (e) {
-        // On 401, refresh token once and retry
-        if (_is401(e)) {
-          debugPrint(
-            '[PaymentProvider] verifyReference got 401 — refreshing token and retrying',
-          );
-          token = await _refreshToken();
-          if (token == null) return; // refresh failed, error state already set
-          result = await ds.verifyByReference(
-            accessToken: token,
-            referenceNumber: referenceNumber,
-            amount: amount,
-            provider: provider,
-            suffix: suffix,
-          );
-        } else {
-          rethrow;
-        }
-      }
-
+      final result = await ds.verifyByReference(
+        accessToken: token,
+        referenceNumber: referenceNumber,
+        amount: amount,
+        provider: provider,
+        suffix: suffix,
+      );
       debugPrint(
         '[PaymentProvider] verifyReference success verified=${result.verified}',
       );
@@ -216,11 +217,68 @@ class PaymentNotifier extends StateNotifier<PaymentState> {
       );
       ref.invalidate(reportSummaryProvider);
       ref.invalidate(notificationsProvider);
-    } catch (e, st) {
+    } catch (e) {
       debugPrint('[PaymentProvider] verifyReference error: $e');
+      if (_isSessionExpired(e)) {
+        state = state.copyWith(
+          status: PaymentVerifyStatus.error,
+          errorMessage: 'Session expired — please log in again',
+        );
+        return;
+      }
+      if (_isUncertainTransportError(e)) {
+        try {
+          final recovered = await _recoverReferenceResult(
+            accessToken: token,
+            referenceNumber: referenceNumber,
+            amount: amount,
+            provider: provider,
+            suffix: suffix,
+          );
+          if (recovered != null) {
+            state = state.copyWith(
+              status: PaymentVerifyStatus.success,
+              result: recovered,
+            );
+            ref.invalidate(reportSummaryProvider);
+            ref.invalidate(notificationsProvider);
+            return;
+          }
+          state = state.copyWith(
+            status: PaymentVerifyStatus.error,
+            errorMessage:
+                "Connection lost. We couldn't confirm the verification result. Please check your connection and retry.",
+          );
+          return;
+        } catch (recoveryError) {
+          debugPrint('[PaymentProvider] verifyReference recovery error: $recoveryError');
+          if (_isSessionExpired(recoveryError)) {
+            state = state.copyWith(
+              status: PaymentVerifyStatus.error,
+              errorMessage: 'Session expired — please log in again',
+            );
+            return;
+          }
+          if (_isUncertainTransportError(recoveryError)) {
+            state = state.copyWith(
+              status: PaymentVerifyStatus.error,
+              errorMessage:
+                  "Connection lost. We couldn't confirm the verification result. Please check your connection and retry.",
+            );
+            return;
+          }
+          state = state.copyWith(
+            status: PaymentVerifyStatus.error,
+            errorMessage: recoveryError.toString().replaceFirst('Exception: ', ''),
+          );
+          return;
+        }
+      }
+
+      final msg = e.toString().replaceFirst('Exception: ', '');
       state = state.copyWith(
         status: PaymentVerifyStatus.error,
-        errorMessage: e.toString().replaceFirst('Exception: ', ''),
+        errorMessage: msg,
       );
     }
   }

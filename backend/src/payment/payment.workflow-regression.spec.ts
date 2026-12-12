@@ -227,7 +227,7 @@ describe('Check.et probe planning (no redundant upstream requests)', () => {
 });
 
 describe('payment-account selection accuracy', () => {
-  it('does not attribute an account-specific CBE success to a different account by name alone', async () => {
+  it('does not attribute an account-specific CBE success to a different account by weak evidence', async () => {
     const service = await build();
     const other = account({
       id: 'cbe-other',
@@ -256,7 +256,9 @@ describe('payment-account selection accuracy', () => {
     );
 
     expect(result.verified).toBe(false);
-    expect(result.message).toMatch(/different account/i);
+    expect(result.status).toBe(PaymentStatus.FAILED);
+    expect(result.message).toMatch(/could not confirm the destination account/i);
+    expect(result.message).not.toMatch(/different account/i);
     expect(mockPrisma.payment.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ status: PaymentStatus.FAILED }),
@@ -332,10 +334,13 @@ describe('OCR receipt references', () => {
     );
 
     expect(result.verified).toBe(false);
-    const create = mockPrisma.payment.create.mock.calls[0][0];
-    expect(create.data.status).toBe(PaymentStatus.FAILED);
-    expect(create.data.normalizedTransactionId).toBeNull();
-    expect(create.data.transactionId).toMatch(/^OCR-\d+$/);
+    expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(mockPrisma.verificationLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: 'REJECTED', paymentId: null }),
+      }),
+    );
   });
 
   it('does not persist a second payment for a receipt with a known provider reference', async () => {
@@ -354,7 +359,10 @@ describe('OCR receipt references', () => {
 
     expect(result.verified).toBe(true);
     expect(result.status).toBe('PREVIOUSLY_VERIFIED');
-    expect(result.paymentId).toBe('winner-1');
+    expect('paymentId' in result).toBe(true);
+    if ('paymentId' in result) {
+      expect(result.paymentId).toBe('winner-1');
+    }
     expect(mockPrisma.payment.create).not.toHaveBeenCalled();
   });
 

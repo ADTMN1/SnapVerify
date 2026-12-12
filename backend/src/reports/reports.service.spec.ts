@@ -229,8 +229,48 @@ describe('ReportsService', () => {
       to: '2026-01-31',
     });
     expect(result.summary.total).toBe(0);
+    expect(result.summary.verified).toBe(0);
     expect(result.summary.verifiedAmount).toBe(0);
     expect(result.byStatus).toEqual([]);
+  });
+
+  it('excludes non-verified statuses from successful verifications and revenue', async () => {
+    findMany.mockResolvedValue([
+      makePayment({ id: 'v1', status: 'VERIFIED', amount: 100 }),
+      makePayment({ id: 'p1', status: 'PENDING', amount: 200 }),
+      makePayment({ id: 'f1', status: 'FAILED', amount: 300 }),
+      makePayment({
+        id: 'pd1',
+        status: 'PROVIDER_DUPLICATE',
+        amount: 400,
+        transactionId: 'FT-DUP',
+      }),
+      makePayment({
+        id: 'pv1',
+        status: 'PREVIOUSLY_VERIFIED',
+        amount: 500,
+        transactionId: 'FT-OLD',
+      }),
+    ]);
+
+    const result = await service.getSummary({
+      organizationId: 'org-1',
+      role: 'OWNER',
+      from: '2026-01-01',
+      to: '2026-01-31',
+    });
+
+    expect(result.summary.total).toBe(5);
+    expect(result.summary.verified).toBe(1);
+    expect(result.summary.verifiedAmount).toBe(100);
+    expect(result.summary.totalAmount).toBe(1500);
+    expect(result.summary.averageAmount).toBe(100);
+    expect(result.byStatus).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ status: 'PROVIDER_DUPLICATE', count: 1, amount: 400 }),
+        expect.objectContaining({ status: 'PREVIOUSLY_VERIFIED', count: 1, amount: 500 }),
+      ]),
+    );
   });
 
   it('uses one inclusive UTC day for a same-day range', async () => {

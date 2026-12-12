@@ -149,23 +149,44 @@ class _ActivateInvitationScreenState
     }
   }
 
+  void _handleBack() {
+    if (_step == 2) {
+      setState(() => _step = 1);
+      return;
+    }
+    if (_step == 1 && widget.initialToken == null) {
+      setState(() {
+        _step = 0;
+        _invitation = null;
+        _token = null;
+        _error = null;
+      });
+      return;
+    }
+    Navigator.of(context).maybePop();
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppTokens.ice50,
-      body: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SvDashboardHeader(
-              title: 'Activate Account',
-              onBack: () => Navigator.of(context).pop(),
-            ),
-            Expanded(child: _buildBody()),
-          ],
-        ),
-      ),
+    return SvAppShell(
+      title: 'Activate Account',
+      subtitle: _stepSubtitle,
+      scrollable: false,
+      padding: EdgeInsets.zero,
+      onBack: _handleBack,
+      child: _buildBody(),
     );
+  }
+
+  String get _stepSubtitle {
+    switch (_step) {
+      case 0:
+        return 'Scan invitation code';
+      case 1:
+        return 'Review invitation details';
+      default:
+        return 'Set your password';
+    }
   }
 
   Widget _buildBody() {

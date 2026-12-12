@@ -9,12 +9,16 @@ class AuthPrimaryButton extends StatelessWidget {
     required this.loadingLabel,
     required this.isLoading,
     required this.onPressed,
+    this.backgroundColor = AppTokens.obsidian950,
+    this.foregroundColor = AppTokens.white,
   });
 
   final String label;
   final String loadingLabel;
   final bool isLoading;
   final VoidCallback? onPressed;
+  final Color backgroundColor;
+  final Color foregroundColor;
 
   @override
   Widget build(BuildContext context) {
@@ -24,11 +28,11 @@ class AuthPrimaryButton extends StatelessWidget {
       child: ElevatedButton(
         onPressed: isLoading ? null : onPressed,
         style: ElevatedButton.styleFrom(
-          backgroundColor: AppTokens.obsidian950,
-          foregroundColor: AppTokens.white,
-          disabledBackgroundColor: AppTokens.obsidian950,
-          disabledForegroundColor: AppTokens.white,
-          overlayColor: AppTokens.whiteOverlay,
+          backgroundColor: backgroundColor,
+          foregroundColor: foregroundColor,
+          disabledBackgroundColor: backgroundColor,
+          disabledForegroundColor: foregroundColor,
+          overlayColor: foregroundColor.withValues(alpha: 0.08),
           elevation: AppTokens.cardElevation,
           shadowColor: AppTokens.transparent,
           shape: RoundedRectangleBorder(
@@ -44,14 +48,20 @@ class AuthPrimaryButton extends StatelessWidget {
                     height: AppTokens.progressSize,
                     child: CircularProgressIndicator(
                       strokeWidth: AppTokens.progressStroke,
-                      valueColor: AlwaysStoppedAnimation(AppTokens.white),
+                      valueColor: AlwaysStoppedAnimation(foregroundColor),
                     ),
                   ),
                   const SizedBox(width: AppTokens.dropdownIconGap),
-                  Text(loadingLabel, style: AppText.authButton),
+                  Text(
+                    loadingLabel,
+                    style: AppText.authButton.copyWith(color: foregroundColor),
+                  ),
                 ],
               )
-            : Text(label, style: AppText.authButton),
+            : Text(
+                label,
+                style: AppText.authButton.copyWith(color: foregroundColor),
+              ),
       ),
     );
   }

@@ -8,6 +8,46 @@ import '../../../theme/app_text.dart';
 import '../../../theme/app_tokens.dart';
 import '../../../ui/ui.dart';
 
+@visibleForTesting
+String normalizeEthiopianPhoneForPaymentAccount(String input) {
+  var value = input.trim().replaceAll(RegExp(r'[\s\-_()]'), '');
+  if (value.startsWith('+')) value = value.substring(1);
+  if (RegExp(r'^251[97]\d{8}$').hasMatch(value)) {
+    value = '0${value.substring(3)}';
+  }
+  return value;
+}
+
+@visibleForTesting
+bool isValidEthiopianPhoneForPaymentAccount(String input) {
+  return RegExp(r'^0[97]\d{8}$')
+      .hasMatch(normalizeEthiopianPhoneForPaymentAccount(input));
+}
+
+@visibleForTesting
+String? validatePaymentAccountNumber({
+  required String? value,
+  required String? providerName,
+  String? existingMaskedAccountNumber,
+}) {
+  final trimmed = (value ?? '').trim();
+  final isTelebirr = providerName == PaymentProvider.TELEBIRR.name;
+  if (isTelebirr) {
+    if (trimmed.isEmpty) {
+      if (existingMaskedAccountNumber != null &&
+          existingMaskedAccountNumber.contains('*')) {
+        return 'Enter the full Telebirr phone number to update this account';
+      }
+      return 'Telebirr phone number is required';
+    }
+    if (!isValidEthiopianPhoneForPaymentAccount(trimmed)) {
+      return 'Enter a valid phone number (09XXXXXXXX, 2519XXXXXXXX, or +2519XXXXXXXX)';
+    }
+    return null;
+  }
+  return null;
+}
+
 class PaymentAccountManagementScreen extends ConsumerStatefulWidget {
   final bool isTab;
 
@@ -604,6 +644,7 @@ class _PaymentAccountDialogState extends ConsumerState<_PaymentAccountDialog> {
   final _providerController = TextEditingController();
   final _accountNumberController = TextEditingController();
   bool _isSubmitting = false;
+  String? _existingMaskedAccountNumber;
 
   @override
   void initState() {
@@ -611,7 +652,13 @@ class _PaymentAccountDialogState extends ConsumerState<_PaymentAccountDialog> {
     if (widget.account != null) {
       _selectedProvider = widget.account!.provider.name;
       _providerController.text = _providerLabel(_selectedProvider!);
-      _accountNumberController.text = widget.account!.accountNumber ?? '';
+      final existing = widget.account!.accountNumber;
+      if (existing != null && existing.contains('*')) {
+        _existingMaskedAccountNumber = existing;
+        _accountNumberController.text = '';
+      } else {
+        _accountNumberController.text = existing ?? '';
+      }
     }
   }
 
@@ -627,6 +674,25 @@ class _PaymentAccountDialogState extends ConsumerState<_PaymentAccountDialog> {
       if (provider.name == name) return provider.label;
     }
     return name;
+  }
+
+  bool get _isTelebirr => _selectedProvider == PaymentProvider.TELEBIRR.name;
+
+  String get _accountLabel =>
+      _isTelebirr ? 'Telebirr Phone Number' : 'Account Number';
+
+  String get _accountHint => _isTelebirr
+      ? 'Enter phone number (09XXXXXXXX)'
+      : 'Enter account number';
+
+  String? _validateAccountNumber(String? value) {
+    return validatePaymentAccountNumber(
+      value: value,
+      providerName: _selectedProvider,
+      existingMaskedAccountNumber: widget.account != null
+          ? _existingMaskedAccountNumber
+          : null,
+    );
   }
 
   Future<void> _showProviderPicker() async {
@@ -659,15 +725,31 @@ class _PaymentAccountDialogState extends ConsumerState<_PaymentAccountDialog> {
 
   Future<void> _submit() async {
     if (_formKey.currentState!.validate()) {
+      final trimmed = _accountNumberController.text.trim();
+      String? accountNumber;
+      if (trimmed.isEmpty) {
+        accountNumber = null;
+      } else if (_isTelebirr) {
+        accountNumber = normalizeEthiopianPhoneForPaymentAccount(trimmed);
+      } else {
+        accountNumber = trimmed;
+      }
+
+      // Never send a masked placeholder back as a real account number.
+      if (accountNumber != null && accountNumber.contains('*')) {
+        ToastService.showError(
+          'Enter the full account number. Masked values cannot be saved.',
+        );
+        return;
+      }
+
       setState(() {
         _isSubmitting = true;
       });
       try {
         await widget.onSave(
           provider: _selectedProvider!,
-          accountNumber: _accountNumberController.text.isEmpty
-              ? null
-              : _accountNumberController.text,
+          accountNumber: accountNumber,
           existingAccount: widget.account,
         );
       } finally {
@@ -760,9 +842,12 @@ class _PaymentAccountDialogState extends ConsumerState<_PaymentAccountDialog> {
                     const SizedBox(height: AppTokens.fieldGap),
                     SvFormField(
                       controller: _accountNumberController,
-                      label: 'Account Number',
-                      hint: 'Enter account number (optional)',
+                      label: _accountLabel,
+                      hint: _accountHint,
                       prefixIcon: Icons.account_balance_outlined,
+                      keyboardType:
+                          _isTelebirr ? TextInputType.phone : TextInputType.text,
+                      validator: _validateAccountNumber,
                     ),
                   ],
                 ),

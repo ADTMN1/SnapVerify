@@ -517,6 +517,7 @@ export class CheckEtService {
     doFetch: (signal: AbortSignal) => Promise<any>,
     deadlineMs?: number,
   ): Promise<NormalizedVerification> {
+    const startedAt = Date.now();
     let lastError: CheckEtError | null = null;
     for (let attempt = 1; attempt <= CHECK_ET_MAX_ATTEMPTS; attempt++) {
       // Total-budget enforcement: never START an attempt (or a retry) once
@@ -537,21 +538,35 @@ export class CheckEtService {
         }
         attemptTimeoutMs = Math.min(this.timeoutMs, remainingMs);
       }
+      const attemptStartedAt = Date.now();
       try {
-        return await this._requestOnce(doFetch, attempt, attemptTimeoutMs);
+        const result = await this._requestOnce(doFetch, attempt, attemptTimeoutMs);
+        this.logger.log(
+          `[CheckEt] request ok attempt=${attempt}/${CHECK_ET_MAX_ATTEMPTS} attemptMs=${Date.now() - attemptStartedAt} totalMs=${Date.now() - startedAt}`,
+        );
+        return result;
       } catch (e) {
-        if (!(e instanceof CheckEtError) || !e.isRetryable) throw e;
+        if (!(e instanceof CheckEtError) || !e.isRetryable) {
+          this.logger.warn(
+            `[CheckEt] request failed attempt=${attempt}/${CHECK_ET_MAX_ATTEMPTS} retryable=false attemptMs=${Date.now() - attemptStartedAt} totalMs=${Date.now() - startedAt}`,
+          );
+          throw e;
+        }
         lastError = e;
         if (attempt < CHECK_ET_MAX_ATTEMPTS) {
           const delayMs = checkEtBackoffDelayMs(attempt);
           this.logger.warn(
-            `[CheckEt] retryable failure attempt ${attempt}/${CHECK_ET_MAX_ATTEMPTS} (${e.type}, HTTP ${e.httpStatus}) — backing off ${delayMs}ms`,
+            `[CheckEt] retryable failure attempt=${attempt}/${CHECK_ET_MAX_ATTEMPTS} type=${e.type} httpStatus=${e.httpStatus ?? 'n/a'} attemptMs=${Date.now() - attemptStartedAt} backoffMs=${delayMs} totalMs=${Date.now() - startedAt}`,
           );
           const boundedDelayMs =
             deadlineMs === undefined
               ? delayMs
               : Math.min(delayMs, Math.max(0, deadlineMs - Date.now()));
           await new Promise((r) => setTimeout(r, boundedDelayMs));
+        } else {
+          this.logger.warn(
+            `[CheckEt] request exhausted attempt=${attempt}/${CHECK_ET_MAX_ATTEMPTS} type=${e.type} httpStatus=${e.httpStatus ?? 'n/a'} attemptMs=${Date.now() - attemptStartedAt} totalMs=${Date.now() - startedAt}`,
+          );
         }
       }
     }

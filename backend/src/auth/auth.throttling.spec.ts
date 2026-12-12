@@ -14,10 +14,12 @@ import { OrgThrottlerGuard } from './guards/org-throttler.guard';
 const THROTTLER_TTL = 'THROTTLER:TTLdefault';
 const THROTTLER_LIMIT = 'THROTTLER:LIMITdefault';
 
+type AuthControllerMethod = keyof AuthController;
+
 describe('AuthController throttling metadata', () => {
   const reflector = new Reflector();
 
-  it.each([
+  it.each<[AuthControllerMethod, number]>([
     ['login', 10],
     ['register', 3],
     ['verifyEmail', 5],
@@ -30,9 +32,7 @@ describe('AuthController throttling metadata', () => {
     ['selectBusiness', 5],
     ['logout', 5],
   ])('uses a 60-second window for %s (limit %i)', (method, limit) => {
-    const handler = (AuthController.prototype as Record<string, unknown>)[
-      method
-    ];
+    const handler = AuthController.prototype[method];
     expect(typeof handler).toBe('function');
     expect(reflector.get<number>(THROTTLER_TTL, handler as never)).toBe(60_000);
     expect(reflector.get<number>(THROTTLER_LIMIT, handler as never)).toBe(
@@ -41,20 +41,16 @@ describe('AuthController throttling metadata', () => {
   });
 
   it('does not throttle the refresh route with a shorter per-route window', () => {
-    const handler = (AuthController.prototype as Record<string, unknown>)[
-      'refreshToken'
-    ];
+    const handler: AuthControllerMethod = 'refreshToken';
     expect(
-      reflector.get<number>(THROTTLER_TTL, handler as never),
+      reflector.get<number>(THROTTLER_TTL, AuthController.prototype[handler] as never),
     ).toBeUndefined();
   });
 });
 
 describe('AuthController login throttling behavior', () => {
   const reflector = new Reflector();
-  const login = (AuthController.prototype as Record<string, unknown>)[
-    'login'
-  ] as (...args: unknown[]) => unknown;
+  const login = AuthController.prototype.login;
 
   function makeContext(): ExecutionContext {
     return {

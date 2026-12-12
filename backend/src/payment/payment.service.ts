@@ -271,38 +271,43 @@ export class PaymentService {
   }
 
   /**
-   * Stage 1 (receiving-account matching).
+   * Destination-account matching.
    *
    * Receiving-account data used here comes EXCLUSIVELY from the organization's
    * registered PaymentAccount rows and the upstream verification response.
    * No client-supplied account data participates in a match decision.
    *
-   * Evidence tiers, strongest first:
-   *   1. Full receiving-account number equality (hash compare when the
-   *      accountNumberHash backfill exists; plaintext compare only as legacy
-   *      fallback until backfill runs — logged).
-   *   2. Exact suffix equality between the registered suffix and the
-   *      upstream suffix field. A definitive mismatch is a hard "no".
-   *   3. Masked upstream number (****1234): tail-digits must equal the
-   *      registered suffix, or the registered suffix must end with them.
-   *      This is a HEURISTIC and is logged as such — masked data alone can
-   *      never be more than partial evidence.
-   *   4. Receiver name EXACT equality (case/whitespace-insensitive). The
-   *      previous substring check was removed: names are not unique enough
-   *      for partial matching and shared words caused false approvals.
+   * Only STRONG evidence may authorize a verified match:
+   *   - A complete (unmasked) provider receiver account number that exactly
+   *     matches the registered business account. Comparison uses the versioned
+   *     HMAC hash when available; a legacy plaintext compare is kept only as a
+   *     fallback until hash backfill completes (logged).
    *
-   * If neither tier 1 nor tier 2 evidence exists in the stored account data,
-   * the match can only be heuristic; callers must treat heuristic-only
-   * matches cautiously (this is reported in the Stage 1 review notes).
+   * Weak/partial evidence must NEVER authorize verification:
+   *   - suffix-only or last-digit matches
+   *   - masked receiver account numbers
+   *   - masked wallet/phone tails
+   *   - receiver-name equality
+   *
+   * Outcomes:
+   *   MATCH      - complete receiver account matches the registered account.
+   *   MISMATCH   - complete receiver account is available but differs.
+   *   INSUFFICIENT - provider did not supply a complete receiver account (or
+   *                  evidence is only weak/masked), so destination cannot be
+   *                  confirmed. Callers must fail closed and must not label
+   *                  this as a confirmed wrong-account mismatch.
    */
-  private _isPaymentToAccount(raw: any, account: PaymentAccount): boolean {
+  private _isPaymentToAccount(
+    raw: any,
+    account: PaymentAccount,
+  ): 'MATCH' | 'MISMATCH' | 'INSUFFICIENT' {
     this.logger.log(
-      `[_isPaymentToAccount] Checking account: provider=${account.provider}, suffix=${this._maskSensitive(account.suffix)}, accountNumber=${this._maskSensitive(account.accountNumber)}, accountHolderName=${account.accountHolderName}`,
+      `[_isPaymentToAccount] Checking account: provider=${account.provider}, suffix=${this._maskSensitive(account.suffix)}, accountNumber=${this._maskSensitive(account.accountNumber)}`,
     );
 
     if (!raw?.success) {
       this.logger.log(`[_isPaymentToAccount] Payment not successful`);
-      return false;
+      return 'INSUFFICIENT';
     }
 
     // Upstream provider evidence must agree with the registered account.
@@ -311,146 +316,69 @@ export class PaymentService {
       this.logger.warn(
         `[_isPaymentToAccount] Provider mismatch: upstream=${detectedProvider} registered=${account.provider}`,
       );
-      return false;
+      return 'MISMATCH';
     }
 
-    const receiverName = raw?.receiver ?? raw?.receiverName;
     const accountNumber =
       raw?.accountNumber ?? raw?.receiverAccountNumber ?? raw?.receiverAccount;
-    const suffixFromApi = raw?.suffix;
 
-    // Tier 1: full receiving-account number comparison (HMAC, versioned).
+    // Only a complete, unmasked receiver account number is usable as proof of
+    // destination. Masked/partial values are treated as insufficient evidence.
     const normalizedApiAccount = this._normalizeAccountNumber(accountNumber);
-    if (
-      normalizedApiAccount &&
-      !normalizedApiAccount.includes('*') &&
-      (account.accountNumberHash || account.accountNumber)
-    ) {
+    const hasCompleteApiAccount =
+      !!normalizedApiAccount && !normalizedApiAccount.includes('*');
+    if (!hasCompleteApiAccount) {
+      this.logger.warn(
+        `[_isPaymentToAccount] Insufficient receiver-account evidence (missing or masked) — fail closed`,
+      );
+      return 'INSUFFICIENT';
+    }
+
+    // Full receiving-account number comparison (HMAC, versioned).
+    if (account.accountNumberHash || account.accountNumber) {
       const apiHash = this._hashAccountNumber(normalizedApiAccount);
       if (account.accountNumberHash) {
         if (
           // Only versioned hmac-v1 hashes participate; legacy/unrecognized
           // formats fall through to the legacy path until backfilled.
           parseAccountHashVersion(account.accountNumberHash) === 'hmac-v1' &&
-          apiHash !== null &&
-          apiHash === account.accountNumberHash
+          apiHash !== null
         ) {
-          return true;
-        }
-        if (parseAccountHashVersion(account.accountNumberHash) === 'hmac-v1') {
-          // Full numbers both present (current hash version) and different
-          // => different accounts. Definitive reject.
+          if (apiHash === account.accountNumberHash) {
+            return 'MATCH';
+          }
           this.logger.warn(
             `[_isPaymentToAccount] Full account number mismatch (HMAC compare)`,
           );
-          return false;
+          return 'MISMATCH';
         }
         this.logger.warn(
           `[_isPaymentToAccount] Stored hash is not hmac-v1 (legacy/plain format) — using legacy plaintext compare until backfill runs`,
         );
       }
+
       // Legacy path: hash missing or legacy format. Compare plaintext once,
       // log the deprecation — this path disappears after the backfill.
       const normalizedRegistered = this._normalizeAccountNumber(
         account.accountNumber,
       );
-      if (
-        normalizedRegistered &&
-        normalizedApiAccount === normalizedRegistered
-      ) {
-        return true;
-      }
       if (normalizedRegistered) {
+        if (normalizedApiAccount === normalizedRegistered) {
+          return 'MATCH';
+        }
         this.logger.warn(
           `[_isPaymentToAccount] Full account number mismatch (legacy plaintext compare — run hash backfill)`,
         );
-        return false;
+        return 'MISMATCH';
       }
     }
 
-    // Tier 2: exact suffix comparison.
-    if (account.suffix && suffixFromApi) {
-      if (account.suffix === suffixFromApi) return true;
-      this.logger.warn(`[_isPaymentToAccount] Suffix mismatch`);
-      return false;
-    }
-
-    // Tier 3: masked upstream number (****1234) vs registered suffix.
-    if (account.suffix && accountNumber && typeof accountNumber === 'string') {
-      const maskedSuffixMatch = accountNumber.match(/\*+(\d+)$/);
-      if (maskedSuffixMatch) {
-        const extractedSuffix = maskedSuffixMatch[1];
-        if (account.suffix === extractedSuffix) return true;
-        if (
-          extractedSuffix.length >= 4 &&
-          account.suffix.endsWith(extractedSuffix)
-        ) {
-          // Heuristic only: partial digits of a masked number. Logged so that
-          // reliance on this tier is auditable.
-          this.logger.warn(
-            `[_isPaymentToAccount] Matched via masked-number tail heuristic (partial evidence)`,
-          );
-          return true;
-        }
-      }
-    }
-
-    // Tier 3b (Telebirr/mobile wallets): Check.et returns receiver_account
-    // MASKED for wallet providers (e.g. "25****97" for a 251986006897
-    // receiver), so full-number HMAC matching is impossible. Compare the
-    // masked tail against the last digits of the REGISTERED phone number
-    // (canonicalized), same partial-evidence strength as Tier 3.
-    if (
-      !account.suffix &&
-      accountNumber &&
-      typeof accountNumber === 'string' &&
-      account.accountNumber
-    ) {
-      const maskedTailMatch = accountNumber.match(/\*+(\d+)$/);
-      if (maskedTailMatch) {
-        const registered = this._normalizeAccountNumber(account.accountNumber);
-        // The provider masks the INTERNATIONAL phone form (2519…): try both
-        // the stored canonical form and its 251-prefixed international form.
-        const international = registered?.match(/^0([97]\d{8})$/)
-          ? `251${registered.slice(1)}`
-          : registered;
-        const candidates = [registered, international].filter(
-          (v): v is string => !!v,
-        );
-        const extractedSuffix = maskedTailMatch[1];
-        if (
-          extractedSuffix.length >= 4 &&
-          candidates.some((c) => c.endsWith(extractedSuffix))
-        ) {
-          this.logger.warn(
-            `[_isPaymentToAccount] Matched via provider-masked wallet tail (partial evidence, no stored suffix)`,
-          );
-          return true;
-        }
-        this.logger.warn(
-          `[_isPaymentToAccount] Masked wallet tail mismatch (no stored suffix)`,
-        );
-        return false;
-      }
-    }
-
-    // Tier 4: receiver name — EXACT equality only (substring removed in
-    // Stage 1; name substrings were a false-approval vector).
-    if (account.accountHolderName && receiverName) {
-      const canonical = (s: unknown) =>
-        String(s).toLowerCase().trim().replace(/\s+/g, ' ');
-      if (
-        canonical(receiverName).length > 0 &&
-        canonical(receiverName) === canonical(account.accountHolderName)
-      ) {
-        this.logger.warn(
-          `[_isPaymentToAccount] Matched via exact receiver-name equality (no number evidence available)`,
-        );
-        return true;
-      }
-    }
-
-    return false;
+    // A complete provider account exists but this registered account has no
+    // comparable stored account value. We cannot prove a match.
+    this.logger.warn(
+      `[_isPaymentToAccount] Registered account has no comparable account number/hash — cannot confirm destination`,
+    );
+    return 'INSUFFICIENT';
   }
 
   private _maskSensitive(value: string | null | undefined): string {
@@ -760,6 +688,24 @@ export class PaymentService {
     };
   }
 
+  private _failedUnrecordedResponse(
+    reason: string,
+    transactionId?: string | null,
+  ) {
+    return {
+      verified: false,
+      status: PaymentStatus.FAILED,
+      amount: 0,
+      currency: 'ETB',
+      transactionId: transactionId ?? null,
+      reference: transactionId ?? null,
+      paymentDate: null,
+      riskScore: 80,
+      message: reason,
+      raw: null,
+    };
+  }
+
   private _recheckFailedResponse(existing: any, transactionId: string) {
     return {
       ...this._recheckResponse(
@@ -951,15 +897,29 @@ export class PaymentService {
     // receiving-account data used for upstream calls and match decisions is
     // derived server-side from the organization's registered accounts.
     void _extractedSuffix;
+    const startedAt = Date.now();
+    let providerMs = 0;
+    let dbMs = 0;
+    let probeCount = 0;
+    const dbTimed = async <T>(op: () => Promise<T>): Promise<T> => {
+      const t = Date.now();
+      try {
+        return await op();
+      } finally {
+        dbMs += Date.now() - t;
+      }
+    };
 
     const normalizedReference = normalizeTransactionId(referenceNumber);
     const suppliedAmount = amount && amount > 0 ? amount : null;
 
-    let existingPayment = await this._findExistingVerifiedPayment(
-      organizationId,
-      referenceNumber,
-      normalizedReference,
-      scopedBranchId,
+    let existingPayment = await dbTimed(() =>
+      this._findExistingVerifiedPayment(
+        organizationId,
+        referenceNumber,
+        normalizedReference,
+        scopedBranchId,
+      ),
     );
 
     if (existingPayment) {
@@ -969,24 +929,34 @@ export class PaymentService {
       });
       const storedProvider = this._storedBankProvider(existingPayment);
       if (cachedAssessment.ok && (!storedProvider || provider)) {
-        await this._writeVerificationAudit({
-          organizationId,
-          paymentId: existingPayment.id,
-          userId,
-          action: RECHECK_ACTION,
-          reason: 'Cached recheck of a previously verified payment.',
-        });
+        await dbTimed(() =>
+          this._writeVerificationAudit({
+            organizationId,
+            paymentId: existingPayment.id,
+            userId,
+            action: RECHECK_ACTION,
+            reason: 'Cached recheck of a previously verified payment.',
+          }),
+        );
+        this.logger.log(
+          `[verifyByReference] outcome=CACHED_PREVIOUSLY_VERIFIED probes=${probeCount} providerMs=${providerMs} dbMs=${dbMs} totalMs=${Date.now() - startedAt}`,
+        );
         return this._recheckResponse(existingPayment);
       }
       if (cachedAssessment.mismatch) {
-        await this._writeVerificationAudit({
-          organizationId,
-          paymentId: existingPayment.id,
-          userId,
-          action: RECHECK_MISMATCH_ACTION,
-          reason: cachedAssessment.reason,
-          riskScore: 80,
-        });
+        await dbTimed(() =>
+          this._writeVerificationAudit({
+            organizationId,
+            paymentId: existingPayment.id,
+            userId,
+            action: RECHECK_MISMATCH_ACTION,
+            reason: cachedAssessment.reason,
+            riskScore: 80,
+          }),
+        );
+        this.logger.log(
+          `[verifyByReference] outcome=CACHED_IDENTITY_MISMATCH probes=${probeCount} providerMs=${providerMs} dbMs=${dbMs} totalMs=${Date.now() - startedAt}`,
+        );
         return this._identityMismatchResponse(
           cachedAssessment.reason,
           referenceNumber,
@@ -995,9 +965,11 @@ export class PaymentService {
       }
     }
 
-    const paymentAccounts = await this.prisma.paymentAccount.findMany({
-      where: { organizationId, isActive: true },
-    });
+    const paymentAccounts = await dbTimed(() =>
+      this.prisma.paymentAccount.findMany({
+        where: { organizationId, isActive: true },
+      }),
+    );
 
     // Payment-provider detection is validated independently on the server.
     // The provider MUST have been detected from the receipt (or explicitly
@@ -1098,6 +1070,8 @@ export class PaymentService {
         );
         break;
       }
+      probeCount++;
+      const providerStartedAt = Date.now();
       try {
         const verification = await this.checkEt.verifyReference(
           account.provider,
@@ -1105,28 +1079,40 @@ export class PaymentService {
           account.accountNumber,
           deadlineMs,
         );
+        providerMs += Date.now() - providerStartedAt;
         hadAnyApiSuccess = true;
 
         // Check.et's own branch-scoped duplicate detection.
         if (verification.duplicate) {
           if (existingPayment) {
-            return this._resolveExistingRecheck(existingPayment, {
+            const response = await dbTimed(() =>
+              this._resolveExistingRecheck(existingPayment, {
+                organizationId,
+                userId,
+                referenceNumber,
+                amount: suppliedAmount,
+                provider,
+                verification,
+              }),
+            );
+            this.logger.log(
+              `[verifyByReference] outcome=${(response as any)?.status ?? 'RECHECK'} probes=${probeCount} providerMs=${providerMs} dbMs=${dbMs} totalMs=${Date.now() - startedAt}`,
+            );
+            return response;
+          }
+          await dbTimed(() =>
+            this._writeVerificationAudit({
               organizationId,
               userId,
-              referenceNumber,
-              amount: suppliedAmount,
-              provider,
-              verification,
-            });
-          }
-          await this._writeVerificationAudit({
-            organizationId,
-            userId,
-            action: PROVIDER_DUPLICATE_ACTION,
-            reason:
-              'Provider reported a duplicate with no local verified payment.',
-            riskScore: 80,
-          });
+              action: PROVIDER_DUPLICATE_ACTION,
+              reason:
+                'Provider reported a duplicate with no local verified payment.',
+              riskScore: 80,
+            }),
+          );
+          this.logger.log(
+            `[verifyByReference] outcome=PROVIDER_DUPLICATE probes=${probeCount} providerMs=${providerMs} dbMs=${dbMs} totalMs=${Date.now() - startedAt}`,
+          );
           return this._providerDuplicateResponse(referenceNumber, verification);
         }
 
@@ -1146,9 +1132,18 @@ export class PaymentService {
           const matchCandidates = checkEtForwardsAccountNumber(account.provider)
             ? [account]
             : this._orderAccountsBySpecificity(candidateAccounts);
-          const match = matchCandidates.find((candidate) =>
-            this._isPaymentToVerification(verification, candidate),
-          );
+          let sawMismatch = false;
+          let match: PaymentAccount | null = null;
+          for (const candidate of matchCandidates) {
+            const outcome = this._isPaymentToVerification(verification, candidate);
+            if (outcome === 'MATCH') {
+              match = candidate;
+              break;
+            }
+            if (outcome === 'MISMATCH') {
+              sawMismatch = true;
+            }
+          }
           if (match) {
             // Reconcile using the provider-confirmed transaction reference
             // (Check.et's transaction_number), not the submitted reference,
@@ -1161,20 +1156,40 @@ export class PaymentService {
             break;
           }
 
-          // Provider CONFIRMED the transaction but it went to a different
-          // account. This is the most informative failure evidence — keep it
-          // so the final message reflects the actual provider verdict
-          // instead of an unrelated bank's "not found" answer.
-          providerConfirmedUnmatchedRaw = this._toRawShape(verification);
+          // Provider CONFIRMED the transaction. Only treat it as a wrong-account
+          // payment when we have STRONG evidence (a complete receiver account
+          // that differs). Missing/masked/partial receiver evidence is
+          // insufficient and must fail closed without claiming a mismatch.
+          if (sawMismatch) {
+            providerConfirmedUnmatchedRaw = this._toRawShape(verification);
+          } else {
+            const insufficientRaw = {
+              ...this._toRawShape(verification),
+              success: false,
+              reason:
+                'The payment provider could not confirm the destination account for this transaction. Please verify that the payment was sent to your registered business account.',
+            };
+            // A confirmed transaction with unprovable destination is more
+            // informative than an unrelated "not found" from another probe.
+            if (!raw || raw?.success === false) {
+              raw = insufficientRaw;
+            }
+          }
         } else {
           authoritativeNegativeProviders.add(account.provider);
           if (!raw) raw = this._toRawShape(verification);
         }
       } catch (e) {
+        providerMs += Date.now() - providerStartedAt;
         lastUpstreamError = upstreamErrorDetail(e);
         if (e instanceof ProviderError) {
           const failClosed = this._handleProviderError(e, 'verifyByReference');
-          if (failClosed) throw failClosed;
+          if (failClosed) {
+            this.logger.warn(
+              `[verifyByReference] outcome=PROVIDER_FAIL_CLOSED probes=${probeCount} providerMs=${providerMs} dbMs=${dbMs} totalMs=${Date.now() - startedAt} type=${e.type}`,
+            );
+            throw failClosed;
+          }
           if (e.type === ProviderErrorType.VALIDATION_ERROR) {
             validationRejectionCount++;
             lastValidationMessage = e.message || lastValidationMessage;
@@ -1198,23 +1213,29 @@ export class PaymentService {
             lastValidationMessage ||
             'This payment could not be verified against the registered receiving account.',
         };
-        return this._saveAndReturn(
-          rejectionRaw,
-          organizationId,
-          userId,
-          {
-            method: 'REFERENCE',
-            transactionId: referenceNumber,
-            amount: suppliedAmount,
-            provider,
-          },
-          null,
+        const response = await dbTimed(() =>
+          this._saveAndReturn(
+            rejectionRaw,
+            organizationId,
+            userId,
+            {
+              method: 'REFERENCE',
+              transactionId: referenceNumber,
+              amount: suppliedAmount,
+              provider,
+            },
+            null,
+          ),
         );
+        this.logger.log(
+          `[verifyByReference] outcome=VALIDATION_REJECTED probes=${probeCount} providerMs=${providerMs} dbMs=${dbMs} totalMs=${Date.now() - startedAt}`,
+        );
+        return response;
       }
       const msg =
         'Verification service is temporarily unavailable. Please try again in a few minutes.';
       this.logger.error(
-        `[verifyByReference] ALL upstream calls failed. lastError=${lastUpstreamError} — fail closed`,
+        `[verifyByReference] ALL upstream calls failed. lastError=${lastUpstreamError} probes=${probeCount} providerMs=${providerMs} dbMs=${dbMs} totalMs=${Date.now() - startedAt} — fail closed`,
       );
       throw new HttpException(
         {
@@ -1256,11 +1277,11 @@ export class PaymentService {
         ...raw,
         success: false,
         reason:
-          'This payment was sent to a different account. Please ensure the payment was made to your registered business account.',
+          'The payment provider could not confirm the destination account for this transaction. Please verify that the payment was sent to your registered business account.',
       };
     }
     this.logger.log(
-      `[verifyByReference] outcome=${raw?.success ? 'VERIFIED' : 'FAILED'} matched=${matchedAccount?.provider ?? 'none'}`,
+      `[verifyByReference] outcome=${raw?.success ? 'VERIFIED' : 'FAILED'} matched=${matchedAccount?.provider ?? 'none'} probes=${probeCount} providerMs=${providerMs} dbMs=${dbMs} totalMs=${Date.now() - startedAt}`,
     );
 
     // Reconcile the provider-confirmed transaction reference with the
@@ -1281,11 +1302,13 @@ export class PaymentService {
         providerConfirmedTransactionId,
       );
       if (providerNormalized) {
-        const providerExisting = await this._findExistingVerifiedPayment(
-          organizationId,
-          providerConfirmedTransactionId,
-          providerNormalized,
-          scopedBranchId,
+        const providerExisting = await dbTimed(() =>
+          this._findExistingVerifiedPayment(
+            organizationId,
+            providerConfirmedTransactionId,
+            providerNormalized,
+            scopedBranchId,
+          ),
         );
         if (
           providerExisting &&
@@ -1300,14 +1323,20 @@ export class PaymentService {
     }
 
     if (existingPayment) {
-      return this._concludeExistingRecheck(existingPayment, raw, {
-        organizationId,
-        userId,
-        referenceNumber,
-        amount: suppliedAmount,
-        provider,
-        verification: this._verifyShapeFromRaw(raw),
-      });
+      const response = await dbTimed(() =>
+        this._concludeExistingRecheck(existingPayment, raw, {
+          organizationId,
+          userId,
+          referenceNumber,
+          amount: suppliedAmount,
+          provider,
+          verification: this._verifyShapeFromRaw(raw),
+        }),
+      );
+      this.logger.log(
+        `[verifyByReference] outcome=${(response as any)?.status ?? (raw?.success ? 'VERIFIED' : 'FAILED')} probes=${probeCount} providerMs=${providerMs} dbMs=${dbMs} totalMs=${Date.now() - startedAt}`,
+      );
+      return response;
     }
 
     if (!raw) {
@@ -1318,18 +1347,24 @@ export class PaymentService {
       };
     }
 
-    return this._saveAndReturn(
-      raw,
-      organizationId,
-      userId,
-      {
-        method: 'REFERENCE',
-        transactionId: providerConfirmedTransactionId ?? referenceNumber,
-        amount: suppliedAmount,
-        provider,
-      },
-      matchedAccount,
+    const response = await dbTimed(() =>
+      this._saveAndReturn(
+        raw,
+        organizationId,
+        userId,
+        {
+          method: 'REFERENCE',
+          transactionId: providerConfirmedTransactionId ?? referenceNumber,
+          amount: suppliedAmount,
+          provider,
+        },
+        matchedAccount,
+      ),
     );
+    this.logger.log(
+      `[verifyByReference] outcome=${(response as any)?.status ?? (raw?.success ? 'VERIFIED' : 'FAILED')} probes=${probeCount} providerMs=${providerMs} dbMs=${dbMs} totalMs=${Date.now() - startedAt}`,
+    );
+    return response;
   }
 
   /**
@@ -1508,7 +1543,7 @@ export class PaymentService {
   private _isPaymentToVerification(
     v: NormalizedVerification,
     account: PaymentAccount,
-  ): boolean {
+  ): 'MATCH' | 'MISMATCH' | 'INSUFFICIENT' {
     return this._isPaymentToAccount(this._toRawShape(v), account);
   }
 
@@ -1535,9 +1570,23 @@ export class PaymentService {
       role: callerRole,
       branchId: userBranchId,
     });
-    let paymentAccounts = await this.prisma.paymentAccount.findMany({
-      where: { organizationId, isActive: true },
-    });
+    const startedAt = Date.now();
+    let providerMs = 0;
+    let dbMs = 0;
+    const dbTimed = async <T>(op: () => Promise<T>): Promise<T> => {
+      const t = Date.now();
+      try {
+        return await op();
+      } finally {
+        dbMs += Date.now() - t;
+      }
+    };
+
+    let paymentAccounts = await dbTimed(() =>
+      this.prisma.paymentAccount.findMany({
+        where: { organizationId, isActive: true },
+      }),
+    );
 
     if (userBranchId) {
       paymentAccounts = paymentAccounts.filter(
@@ -1546,17 +1595,17 @@ export class PaymentService {
     }
 
     if (paymentAccounts.length === 0) {
-      const raw = {
-        success: false,
-        reason:
-          'No payment accounts configured. Please add your business payment account in settings before verifying payments.',
-      };
-      return this._saveAndReturn(
-        raw,
-        organizationId,
-        userId,
-        { method: 'IMAGE_OCR', transactionId: `OCR-${Date.now()}` },
-        null,
+      this.logger.log(
+        `[verifyByImage] outcome=NO_ACCOUNT providerMs=${providerMs} dbMs=${dbMs} totalMs=${Date.now() - startedAt}`,
+      );
+      throw new HttpException(
+        {
+          verified: false,
+          status: 'PAYMENT_ACCOUNT_NOT_CONFIGURED',
+          message:
+            'No active receiving account is configured for your business. Add it in settings, or verify against your registered bank account.',
+        },
+        HttpStatus.BAD_REQUEST,
       );
     }
 
@@ -1577,6 +1626,7 @@ export class PaymentService {
 
     let verification: NormalizedVerification | null = null;
     try {
+      const providerStartedAt = Date.now();
       verification = await this.checkEt.verifyReceiptFile(
         {
           file: imageBuffer,
@@ -1588,17 +1638,39 @@ export class PaymentService {
         },
         this.verificationDeadlineMs(),
       );
+      providerMs += Date.now() - providerStartedAt;
     } catch (e: any) {
       if (e instanceof ProviderError) {
         const failClosed = this._handleProviderError(e, 'verifyByImage');
-        if (failClosed) throw failClosed;
-        // VALIDATION_ERROR / unknown: unreadable or unsupported receipt.
-        this.logger.warn(
-          `[verifyByImage] receipt rejected by provider (${e.type}): ${e.message}`,
+        if (failClosed) {
+          this.logger.warn(
+            `[verifyByImage] outcome=PROVIDER_FAIL_CLOSED providerMs=${providerMs} dbMs=${dbMs} totalMs=${Date.now() - startedAt} type=${e.type}`,
+          );
+          throw failClosed;
+        }
+        // Continuable provider business rejection after an actual provider
+        // response (e.g. validation/not found/unknown). Record as a FAILED
+        // verification attempt for history consistency, but never invent a
+        // synthetic transaction ID.
+        const rejectionRaw = {
+          success: false,
+          reason:
+            e.message ||
+            'This payment could not be verified against the registered receiving account.',
+        };
+        const response = await dbTimed(() =>
+          this._saveOrAuditFailedAttempt(
+            rejectionRaw,
+            organizationId,
+            userId,
+            { method: 'IMAGE_OCR', transactionId: null },
+            null,
+          ),
         );
-        throw new BadRequestException(
-          'The receipt could not be verified. Make sure the full receipt is visible, readable, and in a supported format (PDF, JPG, PNG, WEBP).',
+        this.logger.log(
+          `[verifyByImage] outcome=VALIDATION_REJECTED providerMs=${providerMs} dbMs=${dbMs} totalMs=${Date.now() - startedAt} type=${e.type}`,
         );
+        return response;
       }
       if (e instanceof UpstreamVerificationUnavailableError) {
         throw new BadRequestException(
@@ -1615,14 +1687,15 @@ export class PaymentService {
     // duplicate detection. Synthetic labels are now display-only and are
     // never used as a stored duplicate key.
     const providerReference = verification.transactionNumber?.trim() || null;
-    const receiptLabel = providerReference ?? `OCR-${Date.now()}`;
     const verificationNormalized = normalizeTransactionId(providerReference);
     const existingPayment = verificationNormalized
-      ? await this._findExistingVerifiedPayment(
-          organizationId,
-          providerReference!,
-          verificationNormalized,
-          scopedBranchId,
+      ? await dbTimed(() =>
+          this._findExistingVerifiedPayment(
+            organizationId,
+            providerReference!,
+            verificationNormalized,
+            scopedBranchId,
+          ),
         )
       : null;
     const parsedVerificationAmount =
@@ -1637,23 +1710,37 @@ export class PaymentService {
     // Check.et's own branch-scoped duplicate detection.
     if (verification.duplicate) {
       if (existingPayment) {
-        return this._resolveExistingRecheck(existingPayment, {
+        const response = await dbTimed(() =>
+          this._resolveExistingRecheck(existingPayment, {
+            organizationId,
+            userId,
+            referenceNumber: providerReference!,
+            amount: verificationAmount,
+            provider: verification.provider,
+            verification,
+          }),
+        );
+        this.logger.log(
+          `[verifyByImage] outcome=${(response as any)?.status ?? 'RECHECK'} providerMs=${providerMs} dbMs=${dbMs} totalMs=${Date.now() - startedAt}`,
+        );
+        return response;
+      }
+      await dbTimed(() =>
+        this._writeVerificationAudit({
           organizationId,
           userId,
-          referenceNumber: providerReference!,
-          amount: verificationAmount,
-          provider: verification.provider,
-          verification,
-        });
-      }
-      await this._writeVerificationAudit({
-        organizationId,
-        userId,
-        action: PROVIDER_DUPLICATE_ACTION,
-        reason: 'Provider reported a duplicate with no local verified payment.',
-        riskScore: 80,
-      });
-      return this._providerDuplicateResponse(receiptLabel, verification);
+          action: PROVIDER_DUPLICATE_ACTION,
+          reason: 'Provider reported a duplicate with no local verified payment.',
+          riskScore: 80,
+        }),
+      );
+      this.logger.log(
+        `[verifyByImage] outcome=PROVIDER_DUPLICATE providerMs=${providerMs} dbMs=${dbMs} totalMs=${Date.now() - startedAt}`,
+      );
+      return this._providerDuplicateResponse(
+        providerReference ?? 'UNKNOWN_REFERENCE',
+        verification,
+      );
     }
 
     let raw: any = this._toRawShape(verification);
@@ -1663,15 +1750,25 @@ export class PaymentService {
       // Fail closed: without a provider reference the receipt has no stable
       // identity, so approving it could record (and re-record) the same
       // payment indefinitely. The user can still verify by reference number.
-      raw = {
-        ...raw,
-        success: false,
-        reason:
-          'The provider confirmed this receipt but did not return a transaction reference, so it cannot be recorded safely. Please verify using the transaction reference number instead.',
-      };
+      const reason =
+        'The provider confirmed this receipt but did not return a transaction reference, so it cannot be recorded safely. Please verify using the transaction reference number instead.';
       this.logger.warn(
         '[verifyByImage] provider-confirmed receipt without a transaction reference — refusing to record',
       );
+      await dbTimed(() =>
+        this._writeVerificationAudit({
+          organizationId,
+          userId,
+          action: 'REJECTED',
+          reason,
+          riskScore: 80,
+        }),
+      );
+      const response = this._failedUnrecordedResponse(reason, null);
+      this.logger.log(
+        `[verifyByImage] outcome=FAILED_NO_REFERENCE providerMs=${providerMs} dbMs=${dbMs} totalMs=${Date.now() - startedAt}`,
+      );
+      return response;
     } else if (verification.success) {
       // Provider-confirmed transaction. Approval additionally requires the
       // receiver evidence to agree with a REGISTERED account (branch-scoped
@@ -1683,10 +1780,15 @@ export class PaymentService {
           : paymentAccounts,
       );
 
+      let sawMismatch = false;
       for (const account of accountsToTry) {
-        if (this._isPaymentToVerification(verification, account)) {
+        const outcome = this._isPaymentToVerification(verification, account);
+        if (outcome === 'MATCH') {
           matchedAccount = account;
           break;
+        }
+        if (outcome === 'MISMATCH') {
+          sawMismatch = true;
         }
       }
 
@@ -1694,8 +1796,9 @@ export class PaymentService {
         raw = {
           ...raw,
           success: false,
-          reason:
-            'This payment was sent to a different account. Please ensure the payment was made to your registered business account.',
+          reason: sawMismatch
+            ? 'This payment was sent to a different account. Please ensure the payment was made to your registered business account.'
+            : 'The payment provider could not confirm the destination account for this transaction. Please verify that the payment was sent to your registered business account.',
         };
       }
     }
@@ -1705,30 +1808,42 @@ export class PaymentService {
       // confirmation (raw.success was already downgraded above); the shared
       // helper must then keep the original record instead of re-approving.
       const confirmed = raw?.success === true && !!matchedAccount;
-      return this._concludeExistingRecheck(
-        existingPayment,
-        confirmed ? raw : { ...raw, success: false },
-        {
-          organizationId,
-          userId,
-          referenceNumber: providerReference!,
-          amount: verificationAmount,
-          provider: verification.provider,
-          verification,
-        },
+      const response = await dbTimed(() =>
+        this._concludeExistingRecheck(
+          existingPayment,
+          confirmed ? raw : { ...raw, success: false },
+          {
+            organizationId,
+            userId,
+            referenceNumber: providerReference!,
+            amount: verificationAmount,
+            provider: verification.provider,
+            verification,
+          },
+        ),
       );
+      this.logger.log(
+        `[verifyByImage] outcome=${(response as any)?.status ?? (raw?.success ? 'VERIFIED' : 'FAILED')} providerMs=${providerMs} dbMs=${dbMs} totalMs=${Date.now() - startedAt}`,
+      );
+      return response;
     }
 
-    return this._saveAndReturn(
-      raw,
-      organizationId,
-      userId,
-      {
-        method: 'IMAGE_OCR',
-        transactionId: providerReference ?? receiptLabel,
-      },
-      matchedAccount,
+    const response = await dbTimed(() =>
+      this._saveOrAuditFailedAttempt(
+        raw,
+        organizationId,
+        userId,
+        {
+          method: 'IMAGE_OCR',
+          transactionId: providerReference,
+        },
+        matchedAccount,
+      ),
     );
+    this.logger.log(
+      `[verifyByImage] outcome=${(response as any)?.status ?? (raw?.success ? 'VERIFIED' : 'FAILED')} providerMs=${providerMs} dbMs=${dbMs} totalMs=${Date.now() - startedAt}`,
+    );
+    return response;
   }
 
   private async consumeVerificationQuota(
@@ -1780,6 +1895,46 @@ export class PaymentService {
         `Verification limit reached (${limit}). Upgrade your plan to continue.`,
       );
     }
+  }
+
+  private async _saveOrAuditFailedAttempt(
+    raw: any,
+    organizationId: string,
+    userId: string,
+    meta: {
+      method: string;
+      transactionId?: string | null;
+      amount?: number | null;
+      provider?: string | null;
+    },
+    matchedAccount: PaymentAccount | null,
+  ) {
+    const transactionId = meta.transactionId?.trim() || null;
+    if (!raw?.success && !transactionId) {
+      const reason =
+        raw?.reason ??
+        raw?.message ??
+        'Unable to verify payment. Please check the details and try again.';
+      await this._writeVerificationAudit({
+        organizationId,
+        userId,
+        action: 'REJECTED',
+        reason,
+        riskScore: 80,
+      });
+      return this._failedUnrecordedResponse(reason, null);
+    }
+
+    return this._saveAndReturn(
+      raw,
+      organizationId,
+      userId,
+      {
+        ...meta,
+        transactionId: transactionId as string,
+      },
+      matchedAccount,
+    );
   }
 
   private async _saveAndReturn(

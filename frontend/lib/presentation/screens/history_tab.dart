@@ -624,7 +624,7 @@ class _HistoryItem {
       case 'PREVIOUSLY_VERIFIED':
         return 'Previously verified';
       case 'PROVIDER_DUPLICATE':
-        return 'Provider duplicate';
+        return 'Verified by provider';
       case 'IDENTITY_MISMATCH':
         return 'Details mismatch';
       case 'RECHECK_FAILED':

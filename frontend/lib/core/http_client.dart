@@ -31,11 +31,7 @@ class RefreshingHttpClient extends http.BaseClient {
     final bodyBytes = request is http.Request
         ? request.bodyBytes
         : await request.finalize().toBytes();
-    final headers = Map<String, String>.from(request.headers);
-
-    final response = await _inner.send(
-      _cloneRequest(request, headers, bodyBytes),
-    );
+    final response = await _inner.send(_copy(request, bodyBytes));
 
     if (response.statusCode != 401 ||
         request.url.path.endsWith('/auth/refresh-token')) {
@@ -50,37 +46,25 @@ class RefreshingHttpClient extends http.BaseClient {
     }
     if (refreshedToken == null) return response;
 
-    try {
-      return await _inner.send(
-        _cloneRequest(
-          request,
-          headers,
-          bodyBytes,
-          authorization: 'Bearer $refreshedToken',
-        ),
-      );
-    } catch (_) {
-      return response;
-    }
+    await _drain(response);
+    final retry = _copy(request, bodyBytes);
+    retry.headers['Authorization'] = 'Bearer $refreshedToken';
+    return _inner.send(retry);
   }
 
-  http.BaseRequest _cloneRequest(
-    http.BaseRequest original,
-    Map<String, String> headers,
-    List<int> bodyBytes, {
-    String? authorization,
-  }) {
-    final clone = http.StreamedRequest(original.method, original.url)
-      ..contentLength = bodyBytes.length
-      ..followRedirects = original.followRedirects
-      ..maxRedirects = original.maxRedirects
-      ..persistentConnection = original.persistentConnection;
-    clone.headers.addAll(headers);
-    if (authorization != null) {
-      clone.headers['Authorization'] = authorization;
-    }
-    clone.sink.add(bodyBytes);
-    unawaited(clone.sink.close());
-    return clone;
+  http.Request _copy(http.BaseRequest original, List<int> bodyBytes) {
+    final req = http.Request(original.method, original.url);
+    req.bodyBytes = bodyBytes;
+    req.headers.addAll(original.headers);
+    req.followRedirects = original.followRedirects;
+    req.maxRedirects = original.maxRedirects;
+    req.persistentConnection = original.persistentConnection;
+    return req;
+  }
+
+  Future<void> _drain(http.StreamedResponse response) async {
+    try {
+      await response.stream.drain<void>();
+    } catch (_) {}
   }
 }
