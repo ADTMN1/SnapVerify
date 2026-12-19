@@ -67,10 +67,6 @@ export const mockVerificationTrend = [
 export const mockProviderStats = [
   { provider: 'CBE',       count: 142, amount: 285400 },
   { provider: 'TELEBIRR',  count: 98,  amount: 156800 },
-  { provider: 'DASHEN',    count: 45,  amount: 89200  },
-  { provider: 'ABYSSINIA', count: 32,  amount: 64100  },
-  { provider: 'CBEBIRR',   count: 28,  amount: 42300  },
-  { provider: 'M_PESA',    count: 12,  amount: 18600  },
 ];
 
 export const mockBranchPerformance = [

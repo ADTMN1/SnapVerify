@@ -1,23 +1,18 @@
-enum PaymentProvider { CBE, TELEBIRR, DASHEN, ABYSSINIA, CBEBIRR, M_PESA }
+enum PaymentProvider { CBE, TELEBIRR }
 
 /// Human-readable label for a provider (used in selection UI and logs).
 extension PaymentProviderLabel on PaymentProvider {
   String get label => switch (this) {
     PaymentProvider.CBE => 'CBE',
     PaymentProvider.TELEBIRR => 'Telebirr',
-    PaymentProvider.DASHEN => 'Dashen',
-    PaymentProvider.ABYSSINIA => 'Abyssinia',
-    PaymentProvider.CBEBIRR => 'CBE Birr',
-    PaymentProvider.M_PESA => 'M-Pesa',
   };
 }
 
-/// Map an OCR-extracted provider label (e.g. "Telebirr", "CBE Birr",
-/// "M-Pesa", "CBEBirr") to a canonical [PaymentProvider].
+/// Map an OCR-extracted provider label (e.g. "Telebirr", "CBE") to a
+/// canonical [PaymentProvider].
 ///
 /// Returns null when detection is uncertain/unknown so callers can request
-/// explicit user selection instead of guessing. CBE Birr (CBEBIRR) is kept
-/// distinct from CBE and Telebirr.
+/// explicit user selection instead of guessing.
 PaymentProvider? paymentProviderFromOcrLabel(String? label) {
   final normalized = label?.trim().toLowerCase().replaceAll(
     RegExp(r'[\s_-]+'),
@@ -28,14 +23,6 @@ PaymentProvider? paymentProviderFromOcrLabel(String? label) {
       return PaymentProvider.TELEBIRR;
     case 'cbe':
       return PaymentProvider.CBE;
-    case 'dashen':
-      return PaymentProvider.DASHEN;
-    case 'abyssinia':
-      return PaymentProvider.ABYSSINIA;
-    case 'cbebirr':
-      return PaymentProvider.CBEBIRR;
-    case 'mpesa':
-      return PaymentProvider.M_PESA;
   }
   return null;
 }

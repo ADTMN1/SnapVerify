@@ -17,11 +17,7 @@ export class PaymentQrService {
   generate(input: BankPaymentQrInput): BankPaymentQrResult {
     switch (input.provider) {
       case PaymentProvider.CBE:
-      case PaymentProvider.ABYSSINIA:
-      case PaymentProvider.DASHEN:
-      case PaymentProvider.CBEBIRR:
       case PaymentProvider.TELEBIRR:
-      case PaymentProvider.M_PESA:
         return this.unsupportedInteroperable(input.provider);
       default:
         return {

@@ -29,7 +29,7 @@ VerificationResult _result({
 
 void main() {
   group('resolveVerifyResultPresentation', () {
-    test('provider-duplicate messaging remains unchanged and uses backend message', () {
+    test('provider-duplicate uses the already-paid title and backend message', () {
       final p = resolveVerifyResultPresentation(
         PaymentState(
           status: PaymentVerifyStatus.success,
@@ -40,13 +40,13 @@ void main() {
         ),
       );
 
-      expect(p.title, 'Provider Duplicate');
+      expect(p.title, 'Already paid before');
       expect(p.subtitle, 'Provider says duplicate for this business context.');
       expect(p.color, AppTokens.warning);
       expect(p.icon, Icons.warning_amber_rounded);
     });
 
-    test('provider-duplicate fallback message remains unchanged', () {
+    test('provider-duplicate fallback uses the already-paid message', () {
       final p = resolveVerifyResultPresentation(
         PaymentState(
           status: PaymentVerifyStatus.success,
@@ -54,11 +54,8 @@ void main() {
         ),
       );
 
-      expect(p.title, 'Provider Duplicate');
-      expect(
-        p.subtitle,
-        'The provider recognizes this receipt, but no matching payment record exists for your business.',
-      );
+      expect(p.title, 'Already paid before');
+      expect(p.subtitle, 'Already paid before.');
     });
 
     test('connection-lost uncertain transport shows Connection Lost warning state', () {

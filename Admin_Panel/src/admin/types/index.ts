@@ -8,7 +8,7 @@ export type AdminRole = Role | 'BUSINESS_OWNER' | 'SUPER_ADMIN';
 
 export type PaymentStatus = 'PENDING' | 'VERIFIED' | 'REJECTED' | 'FAILED';
 
-export type PaymentProvider = 'CBE' | 'TELEBIRR' | 'DASHEN' | 'ABYSSINIA' | 'CBEBIRR' | 'M_PESA';
+export type PaymentProvider = 'CBE' | 'TELEBIRR';
 
 export type VerificationStatus = 'PENDING' | 'SUCCESS' | 'FAILED';
 

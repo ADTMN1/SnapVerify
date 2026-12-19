@@ -22,6 +22,8 @@ class _FakePaymentDatasource extends PaymentRemoteDatasource {
 
   int verifyReferenceCalls = 0;
   int verifyImageCalls = 0;
+  final referenceNumbers = <String>[];
+  final imageOcrTexts = <String?>[];
   final List<Future<VerificationResult> Function()> referenceResponses = [];
   final List<Future<VerificationResult> Function()> imageResponses = [];
 
@@ -34,6 +36,7 @@ class _FakePaymentDatasource extends PaymentRemoteDatasource {
     String? suffix,
   }) async {
     final i = verifyReferenceCalls++;
+    referenceNumbers.add(referenceNumber);
     return referenceResponses[i]();
   }
 
@@ -45,6 +48,7 @@ class _FakePaymentDatasource extends PaymentRemoteDatasource {
     String? ocrText,
   }) async {
     final i = verifyImageCalls++;
+    imageOcrTexts.add(ocrText);
     return imageResponses[i]();
   }
 }
@@ -93,6 +97,40 @@ void main() {
       .setMockMethodCallHandler(channel, (call) async => null);
 
   group('PaymentNotifier uncertain-network recovery', () {
+    test('reference verification forwards a complete OCR reference unchanged', () async {
+      final ds = _FakePaymentDatasource();
+      ds.referenceResponses.add(() async => _result(status: 'FAILED'));
+      final container = _container(ds);
+      addTearDown(container.dispose);
+
+      await container.read(paymentProvider.notifier).verifyReference('FT26354X21ZZ', provider: 'CBE');
+
+      expect(ds.referenceNumbers, ['FT26354X21ZZ']);
+    });
+
+    test('manual numeric reference is forwarded unchanged', () async {
+      final ds = _FakePaymentDatasource();
+      ds.referenceResponses.add(() async => _result(status: 'FAILED'));
+      final container = _container(ds);
+      addTearDown(container.dispose);
+
+      await container.read(paymentProvider.notifier).verifyReference('25111573829174', provider: 'TELEBIRR');
+
+      expect(ds.referenceNumbers, ['25111573829174']);
+    });
+
+    test('image verification forwards wrapped OCR text unchanged', () async {
+      const ocrText = 'Commercial Bank of Ethiopia\nReference: FT26354\nX21ZZ';
+      final ds = _FakePaymentDatasource();
+      ds.imageResponses.add(() async => _result(status: 'FAILED'));
+      final container = _container(ds);
+      addTearDown(container.dispose);
+
+      await container.read(paymentProvider.notifier).verifyImage(Uint8List.fromList([1, 2, 3]), ocrText: ocrText);
+
+      expect(ds.imageOcrTexts, [ocrText]);
+    });
+
     test('timeout then successful recovery shows original verified result', () async {
       final ds = _FakePaymentDatasource();
       ds.referenceResponses.addAll([

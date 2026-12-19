@@ -446,14 +446,6 @@ class _AccountCard extends ConsumerWidget {
         return 'CBE';
       case PaymentProvider.TELEBIRR:
         return 'Telebirr';
-      case PaymentProvider.DASHEN:
-        return 'Dashen';
-      case PaymentProvider.ABYSSINIA:
-        return 'Abyssinia';
-      case PaymentProvider.CBEBIRR:
-        return 'CBE Birr';
-      case PaymentProvider.M_PESA:
-        return 'M-Pesa';
     }
   }
 

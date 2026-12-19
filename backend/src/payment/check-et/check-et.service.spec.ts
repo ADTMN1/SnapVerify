@@ -5,6 +5,7 @@ import { PaymentProvider } from '@prisma/client';
 import {
   CheckEtService,
   checkEtBackoffDelayMs,
+  redactCheckEtDiagnosticText,
   resolveCheckEtTimeoutMs,
   resolveVerifyDeadlineBudgetMs,
 } from './check-et.service';
@@ -151,8 +152,60 @@ describe('CheckEtService HTTP layer (mocked transport — no real API calls)', (
       bank: 'cbe',
       transaction_number: 'FT26144SG2ST',
       account_number: '1000876543218',
+      require_receiver_match: true,
     });
     expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('parses checks.receiver and enforces it only for CBE requests with an account number', async () => {
+    const svc = await build();
+    mockFetch.mockResolvedValue(
+      jsonResponse({
+        ...baseVerifyBody,
+        checks: { status: 'pass', receiver: 'match' },
+      }),
+    );
+
+    const cbe = await svc.verifyReference(
+      PaymentProvider.CBE,
+      'FT26144SG2ST',
+      '1000876543218',
+    );
+    expect(cbe.receiverMatchEnforced).toBe(true);
+    expect(cbe.receiverCheck).toBe('match');
+
+    const telebirr = await svc.verifyReference(
+      PaymentProvider.TELEBIRR,
+      'DEL1',
+      '1000876543218',
+    );
+    expect(telebirr.receiverMatchEnforced).toBe(false);
+    // The provider still reports checks.receiver, but it is not authoritative
+    // for Telebirr because no account number / require_receiver_match was sent.
+    expect(telebirr.receiverCheck).toBe('match');
+
+    const telebirrBody = JSON.parse(
+      mockFetch.mock.calls[1][1].body,
+    ) as Record<string, unknown>;
+    expect(telebirrBody.require_receiver_match).toBeUndefined();
+  });
+
+  it('treats an unrecognised checks.receiver value as no verdict', async () => {
+    const svc = await build();
+    mockFetch.mockResolvedValue(
+      jsonResponse({
+        ...baseVerifyBody,
+        checks: { status: 'pass', receiver: 'maybe' },
+      }),
+    );
+
+    const result = await svc.verifyReference(
+      PaymentProvider.CBE,
+      'FT26144SG2ST',
+      '1000876543218',
+    );
+    expect(result.receiverMatchEnforced).toBe(true);
+    expect(result.receiverCheck).toBeNull();
   });
 
   it('sends multipart requests with Bearer auth (file + OCR text fields)', async () => {
@@ -186,6 +239,60 @@ describe('CheckEtService HTTP layer (mocked transport — no real API calls)', (
       'name="receipt_text"',
     );
     expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('sends require_receiver_match=1 for CBE receipt files and parses checks.receiver', async () => {
+    const svc = await build();
+    mockFetch.mockResolvedValue(
+      jsonResponse({
+        ...baseVerifyBody,
+        checks: { status: 'pass', receiver: 'match' },
+      }),
+    );
+    const jpeg = Buffer.concat([
+      Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+      Buffer.alloc(16, 0x11),
+    ]);
+
+    const result = await svc.verifyReceiptFile({
+      file: jpeg,
+      filename: 'capture.jpg',
+      contentType: 'image/jpeg',
+      receiptText: 'CBE FT26144SG2ST',
+      bankHint: 'cbe',
+      accountNumber: '1000876543218',
+    });
+
+    const formText = mockFetch.mock.calls[0][1].body
+      .getBuffer()
+      .toString('latin1');
+    expect(formText).toContain('name="require_receiver_match"');
+    expect(result.receiverMatchEnforced).toBe(true);
+    expect(result.receiverCheck).toBe('match');
+  });
+
+  it('does not enforce receiver match for Telebirr receipt files even with an account number', async () => {
+    const svc = await build();
+    mockFetch.mockResolvedValue(jsonResponse(baseVerifyBody));
+    const jpeg = Buffer.concat([
+      Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+      Buffer.alloc(16, 0x11),
+    ]);
+
+    const result = await svc.verifyReceiptFile({
+      file: jpeg,
+      filename: 'capture.jpg',
+      contentType: 'image/jpeg',
+      receiptText: 'Telebirr DEL1',
+      bankHint: 'telebirr',
+      accountNumber: '1000876543218',
+    });
+
+    const formText = mockFetch.mock.calls[0][1].body
+      .getBuffer()
+      .toString('latin1');
+    expect(formText).not.toContain('name="require_receiver_match"');
+    expect(result.receiverMatchEnforced).toBe(false);
   });
 
   it('retries retryable timeout/network failures up to 3 attempts with bounded backoff, then fails closed', async () => {
@@ -340,7 +447,10 @@ describe('CheckEtService HTTP layer (mocked transport — no real API calls)', (
       text: async () =>
         '<html>504 Gateway Time-out… payer Hayat Ahmed FT26144SG2ST</html>',
     });
-    const warnSpy = jest.spyOn((svc as any).logger, 'warn');
+    const warnSpy = jest.spyOn(
+      (svc as unknown as { logger: Logger }).logger,
+      'warn',
+    );
 
     await expect(
       svc.verifyReference(PaymentProvider.CBE, 'FT123', null),
@@ -638,9 +748,7 @@ describe('CheckEtService total verification deadline', () => {
         '1000876543218',
         Date.now() + 1000,
       );
-      const assertion = expect(promise).rejects.toThrow(
-        /deadline exceeded/i,
-      );
+      const assertion = expect(promise).rejects.toThrow(/deadline exceeded/i);
 
       // Attempt 1 is capped at the 1s remaining budget (not the 5s configured
       // timeout); after it aborts, no retry may start past the deadline.
@@ -694,7 +802,7 @@ describe('CheckEtService request construction', () => {
     );
   });
 
-  it('maps all SnapVerify banks and forwards account_number only where required', async () => {
+  it('maps supported banks (CBE, Telebirr) and forwards account_number only where required', async () => {
     const svc = await build();
     mockFetch.mockResolvedValue(jsonResponse(baseVerifyBody));
 
@@ -712,22 +820,27 @@ describe('CheckEtService request construction', () => {
     let body = JSON.parse(mockFetch.mock.calls[1][1].body);
     expect(body.bank).toBe('telebirr');
     expect(body.account_number).toBeUndefined(); // not required by the API
+  });
 
-    await svc.verifyReference(PaymentProvider.ABYSSINIA, 'BOA1', '1000290172');
-    body = JSON.parse(mockFetch.mock.calls[2][1].body);
-    expect(body.bank).toBe('boa');
-    expect(body.account_number).toBe('1000290172'); // required by the API
+  it('throws UpstreamVerificationUnavailableError for unsupported providers', async () => {
+    const svc = await build();
+    mockFetch.mockResolvedValue(jsonResponse(baseVerifyBody));
 
-    await svc.verifyReference(PaymentProvider.CBEBIRR, 'CGU1', '1000516323381');
-    body = JSON.parse(mockFetch.mock.calls[3][1].body);
-    expect(body.bank).toBe('cbebirr');
-    expect(body.account_number).toBeUndefined(); // payer phone not stored — never forwarded
-
-    await svc.verifyReference(PaymentProvider.DASHEN, 'DASH1', null);
-    expect(JSON.parse(mockFetch.mock.calls[4][1].body).bank).toBe('dashen');
-
-    await svc.verifyReference(PaymentProvider.M_PESA, 'MP1', null);
-    expect(JSON.parse(mockFetch.mock.calls[5][1].body).bank).toBe('mpesa');
+    // DASHEN, ABYSSINIA, CBEBIRR, M_PESA remain in the Prisma enum for
+    // historical data but are not mapped to Check.et bank codes.
+    await expect(
+      svc.verifyReference(PaymentProvider.DASHEN, 'DASH1', null),
+    ).rejects.toThrow(/not mapped to a Check.et bank code/);
+    await expect(
+      svc.verifyReference(PaymentProvider.ABYSSINIA, 'BOA1', null),
+    ).rejects.toThrow(/not mapped to a Check.et bank code/);
+    await expect(
+      svc.verifyReference(PaymentProvider.CBEBIRR, 'CGU1', null),
+    ).rejects.toThrow(/not mapped to a Check.et bank code/);
+    await expect(
+      svc.verifyReference(PaymentProvider.M_PESA, 'MP1', null),
+    ).rejects.toThrow(/not mapped to a Check.et bank code/);
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });
 
@@ -852,10 +965,24 @@ describe('CheckEtService file upload security', () => {
 });
 
 describe('CheckEtService logging hygiene', () => {
+  it('redacts PII-like values from diagnostic text', () => {
+    expect(
+      redactCheckEtDiagnosticText(
+        'FT123 used account 1000876543218 with payer Hayat',
+      ),
+    ).toBe('REF#### used account #### with payer Hayat');
+  });
+
   it('never logs raw responses, request bodies, or API keys', async () => {
     const svc = await build();
-    const logSpy = jest.spyOn((svc as any).logger, 'log');
-    const warnSpy = jest.spyOn((svc as any).logger, 'warn');
+    const logSpy = jest.spyOn(
+      (svc as unknown as { logger: Logger }).logger,
+      'log',
+    );
+    const warnSpy = jest.spyOn(
+      (svc as unknown as { logger: Logger }).logger,
+      'warn',
+    );
 
     // Business-negative answer (message is the only logged part)
     mockFetch.mockResolvedValue(
@@ -894,6 +1021,117 @@ describe('CheckEtService logging hygiene', () => {
       expect(line).not.toContain('Receiver');
       expect(line).not.toContain('FT123');
       expect(line).not.toContain('success');
+    }
+  });
+
+  it('logs sanitized provider error details when diagnostics are enabled', async () => {
+    jest.useFakeTimers();
+    const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(0);
+    let warnSpy: jest.SpyInstance | undefined;
+    try {
+      const svc = await build(undefined, {
+        CHECK_ET_DIAGNOSTICS: 'true',
+        CHECK_ET_TIMEOUT_MS: 5000,
+      });
+      warnSpy = jest.spyOn(
+        (svc as unknown as { logger: Logger }).logger,
+        'warn',
+      );
+      const fetchMock = mockFetch as jest.Mock;
+      fetchMock.mockImplementation(() =>
+        Promise.resolve({
+          status: 503,
+          statusText: 'Service Unavailable',
+          headers: {
+            get: (name: string) =>
+              name === 'retry-after'
+                ? '60'
+                : name === 'cf-ray'
+                  ? 'cfray-123456'
+                  : null,
+          },
+          text: () =>
+            Promise.resolve(
+              JSON.stringify({
+                message:
+                  'The bank receipt service is down for FT123 account 1000876543218.',
+                errors: { transaction_number: ['bad'] },
+              }),
+            ),
+        }),
+      );
+
+      const pending = svc.verifyReference(
+        PaymentProvider.CBE,
+        'FT123',
+        '1000876543218',
+      );
+      const assertion = expect(pending).rejects.toMatchObject({
+        type: ProviderErrorType.SERVER_ERROR,
+        httpStatus: 503,
+      });
+      await advance(0);
+      await advance(500);
+      await advance(1000);
+      await assertion;
+
+      const diagLines = warnSpy.mock.calls
+        .map((call) => String((call as unknown[])[0]))
+        .filter((line) => line.includes('[CheckEt][DIAG]'));
+      expect(diagLines).toHaveLength(3);
+      expect(diagLines[0]).toContain('http=503');
+      expect(diagLines[0]).toContain('status=Service Unavailable');
+      expect(diagLines[0]).toContain('retryAfter=60');
+      expect(diagLines[0]).toContain('cfRay=cfray-####');
+      expect(diagLines[0]).toContain(
+        'providerMessage="The bank receipt service is down for REF#### account ####."',
+      );
+      expect(diagLines[0]).toContain('errorFields=1');
+      for (const line of diagLines) {
+        expect(line).not.toContain('FT123');
+        expect(line).not.toContain('1000876543218');
+        expect(line).not.toContain('chk_test_key_for_unit_tests');
+        expect(line).not.toContain('Bearer');
+      }
+    } finally {
+      warnSpy?.mockRestore();
+      randomSpy.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not log provider error diagnostics unless enabled', async () => {
+    jest.useFakeTimers();
+    const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(0);
+    let warnSpy: jest.SpyInstance | undefined;
+    try {
+      const svc = await build(undefined, { CHECK_ET_TIMEOUT_MS: 5000 });
+      warnSpy = jest.spyOn(
+        (svc as unknown as { logger: Logger }).logger,
+        'warn',
+      );
+      const fetchMock = mockFetch as jest.Mock;
+      fetchMock.mockImplementation(() =>
+        Promise.resolve(jsonResponse({ message: 'boom' }, 503)),
+      );
+
+      const pending = svc.verifyReference(PaymentProvider.CBE, 'FT123', null);
+      const assertion = expect(pending).rejects.toMatchObject({
+        httpStatus: 503,
+      });
+      await advance(0);
+      await advance(500);
+      await advance(1000);
+      await assertion;
+
+      const diagLines = warnSpy.mock.calls
+        .map((call) => String((call as unknown[])[0]))
+        .filter((line) => line.includes('[CheckEt][DIAG]'));
+      expect(diagLines).toHaveLength(0);
+    } finally {
+      warnSpy?.mockRestore();
+      randomSpy.mockRestore();
+      jest.useRealTimers();
     }
   });
 });

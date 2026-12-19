@@ -331,7 +331,20 @@ export class QrService {
     if (!match) {
       throw new BadRequestException(`Unknown payment provider: ${raw}`);
     }
-    return match as PaymentProvider;
+    // Only CBE and Telebirr are supported providers. All other Prisma enum
+    // values remain in the schema for historical data compatibility but are
+    // rejected at the application level.
+    const supported = new Set<PaymentProvider>([
+      PaymentProvider.CBE,
+      PaymentProvider.TELEBIRR,
+    ]);
+    const provider = match as PaymentProvider;
+    if (!supported.has(provider)) {
+      throw new BadRequestException(
+        `The payment provider "${raw}" is not supported. Only CBE and Telebirr are supported.`,
+      );
+    }
+    return provider;
   }
 
   private parseBoolean(raw?: string): boolean | undefined {

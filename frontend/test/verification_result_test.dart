@@ -213,21 +213,13 @@ void main() {
     test('maps known labels to canonical providers', () {
       expect(paymentProviderFromOcrLabel('Telebirr'), PaymentProvider.TELEBIRR);
       expect(paymentProviderFromOcrLabel('CBE'), PaymentProvider.CBE);
-      expect(paymentProviderFromOcrLabel('Dashen'), PaymentProvider.DASHEN);
-      expect(
-        paymentProviderFromOcrLabel('Abyssinia'),
-        PaymentProvider.ABYSSINIA,
-      );
-      expect(paymentProviderFromOcrLabel('CBE Birr'), PaymentProvider.CBEBIRR);
-      expect(paymentProviderFromOcrLabel('CBEBirr'), PaymentProvider.CBEBIRR);
-      expect(paymentProviderFromOcrLabel('M-Pesa'), PaymentProvider.M_PESA);
     });
 
-    test('keeps CBE Birr distinct from CBE and Telebirr', () {
-      final cbeBirr = paymentProviderFromOcrLabel('CBE Birr');
-      expect(cbeBirr, PaymentProvider.CBEBIRR);
-      expect(cbeBirr, isNot(PaymentProvider.CBE));
-      expect(cbeBirr, isNot(PaymentProvider.TELEBIRR));
+    test('returns null for unsupported labels', () {
+      expect(paymentProviderFromOcrLabel('Dashen'), isNull);
+      expect(paymentProviderFromOcrLabel('Abyssinia'), isNull);
+      expect(paymentProviderFromOcrLabel('CBE Birr'), isNull);
+      expect(paymentProviderFromOcrLabel('M-Pesa'), isNull);
     });
 
     test(

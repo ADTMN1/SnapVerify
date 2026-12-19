@@ -36,6 +36,12 @@ const mockPrisma = {
     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     findUnique: jest.fn().mockResolvedValue(null),
   },
+  paymentVerificationClaim: {
+    create: jest.fn().mockResolvedValue({ id: 'claim-1' }),
+    findUnique: jest.fn().mockResolvedValue(null),
+    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+  },
   $transaction: jest.fn(),
 };
 mockPrisma.$transaction.mockImplementation(

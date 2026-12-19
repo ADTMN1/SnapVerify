@@ -6,7 +6,7 @@ import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart
 class ExtractedTransaction {
   final String referenceId;
   final double? amount;
-  final String? provider; // Telebirr, CBE, Dashen, Abyssinia, CBEBirr, M-Pesa
+  final String? provider; // Telebirr, CBE
   final DateTime? dateTime;
   final String?
   suffix; // For FT references (8 digits for CBE, 5 digits for Abyssinia
@@ -33,14 +33,6 @@ class OcrParser {
   static final List<String> providers = [
     'Telebirr',
     'CBE',
-    'Dashen',
-    'Abyssinia',
-    'CBEBirr',
-    'M-Pesa',
-    'mpesa',
-    'Commercial Bank',
-    'Dashen Bank',
-    'Abyssinia Bank',
   ];
 
   static ExtractedTransaction? extractTransaction(
@@ -58,11 +50,15 @@ class OcrParser {
     if (referenceAndSuffix != null &&
         referenceAndSuffix['referenceId']?.startsWith('FT') == true &&
         referenceAndSuffix['suffix'] == null) {
-      debugPrint(
-        '[OcrParser] FT reference found but no suffix, trying V2 multi-line extraction...',
-      );
       final v2Result = _extractReferenceAndSuffixV2(recognizedText);
-      if (v2Result != null && v2Result['suffix'] != null) {
+      final currentRef = referenceAndSuffix['referenceId'] ?? '';
+      final v2Ref = v2Result?['referenceId'] ?? '';
+      // Never replace a complete/reconstructed FT reference with a shorter
+      // partial candidate. V2 may surface a numeric suffix, but it must not
+      // discard an alphanumeric continuation that V1 already rebuilt.
+      if (v2Result != null &&
+          v2Result['suffix'] != null &&
+          v2Ref.length >= currentRef.length) {
         debugPrint('[OcrParser] V2 found suffix');
         referenceAndSuffix = v2Result;
       }
@@ -99,12 +95,13 @@ class OcrParser {
       caseSensitive: false,
     ).firstMatch(allText);
     if (ftMatch != null) {
-      final ref = ftMatch.group(1)?.toUpperCase();
+      final ref = _reconstructFtReference(allText, ftMatch);
       final suffix = ftMatch.group(2);
-      if (ref != null) {
-        debugPrint('[_extractReferenceAndSuffix] Found FT reference');
-        return {'referenceId': ref, 'suffix': suffix};
-      }
+      debugPrint(
+        '[_extractReferenceAndSuffix] Found FT reference: '
+        '${maskReference(ref)}',
+      );
+      return {'referenceId': ref, 'suffix': suffix};
     }
 
     // Common reference patterns (alphanumeric, may contain dots/hyphens —
@@ -130,7 +127,7 @@ class OcrParser {
             .replaceAll(RegExp(r'[^A-Za-z0-9.\-]'), '')
             .replaceAll(RegExp(r'[.\-]+$'), '')
             .trim();
-        if (cleanRef.length >= 6) {
+        if (_isLikelyReference(cleanRef)) {
           return {'referenceId': cleanRef, 'suffix': null};
         }
       }
@@ -157,6 +154,85 @@ class OcrParser {
     }
 
     return null;
+  }
+
+  /// Rebuild an FT reference that OCR split across adjacent tokens/lines.
+  ///
+  /// OCR sometimes wraps a single reference token, producing e.g.
+  /// "FT26354" + "X21ZZ". The V1 pattern `(FT[0-9A-Z]+)` stops at the first
+  /// whitespace, so it would return only "FT26354". This reconstructs the full
+  /// reference by appending the immediately adjacent continuation token(s),
+  /// but only when ALL of the following hold:
+  ///  - the contiguous run is "FT" followed by digits only (no embedded
+  ///    letters), i.e. it is plausibly incomplete rather than a complete
+  ///    reference such as "FT25115A1234"; and
+  ///  - a numeric suffix was NOT already captured by the V1 pattern (the ref
+  ///    is then already resolved as ref + suffix); and
+  ///  - each continuation token is immediately adjacent (only whitespace
+  ///    separates it), purely alphanumeric, bounded in length, and contains
+  ///    at least one letter and one digit — so amounts, dates, times and
+  ///    label words are rejected; and
+  ///  - the combined result still validates as an FT reference.
+  ///
+  /// At most [maxContinuations] consecutive tokens are joined, so unrelated
+  /// receipt text further away is never searched for. If anything is
+  /// ambiguous the original partial candidate is returned unchanged.
+  static String _reconstructFtReference(String allText, Match ftMatch) {
+    final base = (ftMatch.group(1) ?? '').toUpperCase();
+    // A numeric suffix was captured by the V1 pattern: the reference is
+    // already resolved as-is (ref + suffix), do not rebuild it.
+    if (ftMatch.group(2) != null) return base;
+    // Only reconstruct when the contiguous run is "FT" + digits. A run with
+    // embedded letters (e.g. FT25115A1234) is treated as complete.
+    if (!RegExp(r'^FT[0-9]+$').hasMatch(base)) return base;
+
+    var i = ftMatch.start + ftMatch.group(1)!.length; // just past the FT run
+    final length = allText.length;
+    var result = base;
+    const maxContinuations = 3;
+    for (var joined = 0; joined < maxContinuations; joined++) {
+      // Skip whitespace (spaces, tabs, newlines, CRLF) between tokens.
+      while (i < length) {
+        final c = allText[i];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+          i++;
+        } else {
+          break;
+        }
+      }
+      if (i >= length) break;
+      // Read the immediately adjacent token (no intervening content).
+      final tokenStart = i;
+      while (i < length) {
+        final c = allText[i];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') break;
+        i++;
+      }
+      final token = allText.substring(tokenStart, i);
+      if (!_isFtContinuation(token)) break;
+      result += token.toUpperCase();
+    }
+    // Validate the combined candidate; otherwise keep the original.
+    return _isValidFtReference(result) ? result : base;
+  }
+
+  /// A continuation token is a bare alphanumeric token (no separators/labels)
+  /// of sensible length that contains both a letter and a digit. Purely
+  /// numeric tokens (amounts/suffixes) and purely alphabetic labels are
+  /// rejected, which prevents appending unrelated receipt fields.
+  static bool _isFtContinuation(String token) {
+    if (token.length < 2 || token.length > 12) return false;
+    if (!RegExp(r'^[A-Za-z0-9]+$').hasMatch(token)) return false;
+    final hasLetter = RegExp(r'[A-Za-z]').hasMatch(token);
+    final hasDigit = RegExp(r'[0-9]').hasMatch(token);
+    return hasLetter && hasDigit;
+  }
+
+  /// FT references are "FT" followed by alphanumerics. The combined candidate
+  /// must remain a valid FT reference (no separators, not absurdly short/long).
+  static bool _isValidFtReference(String reference) {
+    if (reference.length < 6 || reference.length > 40) return false;
+    return RegExp(r'^FT[0-9A-Z]+$').hasMatch(reference);
   }
 
   /// Scan tokens forward from a reference label ("Transaction Number:",
@@ -197,14 +273,17 @@ class OcrParser {
   /// Returns true if [candidate] looks like a transaction reference rather
   /// than a date, time, amount, or plain word.
   ///
-  /// References must contain both letters and digits (e.g. FT25115A1234,
-  /// TB251115.1234.A123456, DJV9JIVHMR). Purely numeric dates, times, and
-  /// decimal amounts are rejected.
+  /// References must contain both letters and digits or be a long numeric
+  /// transaction ID. Plain words, dates, times, and decimal amounts are
+  /// rejected.
   static bool _isLikelyReference(String candidate) {
-    if (candidate.length < 6 || candidate.length > 20) return false;
+    if (candidate.length < 6 || candidate.length > 32) return false;
     if (!RegExp(r'^[A-Za-z0-9.\-]+$').hasMatch(candidate)) return false;
-    if (!candidate.contains(RegExp(r'[A-Za-z]'))) return false;
-    if (!candidate.contains(RegExp(r'[0-9]'))) return false;
+    final hasLetters = candidate.contains(RegExp(r'[A-Za-z]'));
+    final hasDigits = candidate.contains(RegExp(r'[0-9]'));
+    final isLongNumericReference =
+        !hasLetters && RegExp(r'^\d{8,20}$').hasMatch(candidate);
+    if (!(hasLetters && hasDigits) && !isLongNumericReference) return false;
 
     // Reject date-like tokens: DD/MM/YYYY, DD-MM-YYYY, YYYY/MM/DD, etc.
     if (RegExp(
@@ -487,14 +566,10 @@ class OcrParser {
     final textLower = text.text.toLowerCase();
 
     if (textLower.contains('telebirr')) return 'Telebirr';
-    if (textLower.contains('cbebirr') || textLower.contains('cbe birr'))
-      return 'CBEBirr';
-    if (textLower.contains('commercial bank') || textLower.contains(' cbe '))
+    if (textLower.contains('commercial bank') ||
+        textLower.contains(' cbe ')) {
       return 'CBE';
-    if (textLower.contains('dashen')) return 'Dashen';
-    if (textLower.contains('abyssinia')) return 'Abyssinia';
-    if (textLower.contains('m-pesa') || textLower.contains('mpesa'))
-      return 'M-Pesa';
+    }
 
     return null;
   }

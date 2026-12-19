@@ -275,26 +275,6 @@ describe('PaymentAccountService — Stage 1 data minimization', () => {
     expect(args.data.suffix).toBe('16323381');
   });
 
-  it('derives the ABYSSINIA suffix from the last five digits on create', async () => {
-    paymentAccountMock.findFirst.mockResolvedValue(null);
-    paymentAccountMock.create.mockResolvedValue({
-      ...baseAccount,
-      provider: PaymentProvider.ABYSSINIA,
-    });
-
-    await service.create(
-      'org-1',
-      createDto({
-        provider: PaymentProvider.ABYSSINIA,
-        accountNumber: '1000290172',
-        suffix: '99999',
-      }),
-    );
-
-    const args = paymentAccountMock.create.mock.calls[0][0];
-    expect(args.data.suffix).toBe('90172');
-  });
-
   it('does not fabricate a suffix for providers without a verified rule (Telebirr)', async () => {
     paymentAccountMock.findFirst.mockResolvedValue(null);
     paymentAccountMock.create.mockResolvedValue({
@@ -321,7 +301,6 @@ describe('PaymentAccountService — Stage 1 data minimization', () => {
 
   const invalidCreateCases: Array<[PaymentProvider, string | undefined]> = [
     [PaymentProvider.CBE, '1234'],
-    [PaymentProvider.ABYSSINIA, '123'],
     [PaymentProvider.CBE, undefined],
   ];
 

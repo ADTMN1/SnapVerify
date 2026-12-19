@@ -71,6 +71,7 @@ model Organization {
   invitations           Invitation[]
   paymentAccounts       PaymentAccount[]
   payments              Payment[]
+  paymentVerificationClaims PaymentVerificationClaim[]
   subscriptions         Subscription[]
   subscriptionCheckouts SubscriptionCheckout[]
   userAssignments       UserBusinessAssignment[]
@@ -236,6 +237,41 @@ model Payment {
   @@unique([organizationId, normalizedTransactionId])
   @@index([organizationId, createdAt])
   @@map("payments")
+}
+
+enum VerificationClaimStatus {
+  PROCESSING
+  COMPLETED
+}
+
+/// Database-backed claim that serializes verification of one transaction
+/// reference per organization across all backend processes/instances.
+/// Exactly one request owns the claim (status PROCESSING + claimToken) and
+/// only that request may contact Check.et; concurrent duplicates receive a
+/// PROCESSING response without spending provider quota. On verified save the
+/// claim is marked COMPLETED with the payment id; on any failure outcome the
+/// claim row is released (deleted) so a legitimate retry can re-claim. If the
+/// owner crashes, expiresAt lapses and a later request atomically takes over
+/// via a token-checked update. branchId/claimedByUserId/paymentId are opaque
+/// references (no FK) because claims are transient coordination records.
+model PaymentVerificationClaim {
+  id                    String                  @id @default(uuid())
+  organizationId        String
+  normalizedReference   String
+  provider              PaymentProvider?
+  branchId              String?
+  status                VerificationClaimStatus @default(PROCESSING)
+  claimToken            String
+  claimedByUserId       String?
+  paymentId             String?
+  expiresAt             DateTime
+  createdAt             DateTime                @default(now())
+  updatedAt             DateTime                @updatedAt
+  organization          Organization            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, normalizedReference])
+  @@index([expiresAt])
+  @@map("payment_verification_claims")
 }
 
 model VerificationLog {

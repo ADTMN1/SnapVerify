@@ -25,7 +25,6 @@ const PUBLIC_ID_ATTEMPTS = 5;
 
 const SUFFIX_LENGTHS: Partial<Record<PaymentProvider, number>> = {
   [PaymentProvider.CBE]: 8,
-  [PaymentProvider.ABYSSINIA]: 5,
 };
 
 const ACCOUNT_NUMBER_REQUIRED_PROVIDERS = new Set<PaymentProvider>([
@@ -230,7 +229,9 @@ export class PaymentAccountService {
                 publicId: generatePublicId(),
                 provider: dto.provider,
                 accountNumber: normalizedAccountNumber,
-                accountNumberHash: this.hashAccountNumber(normalizedAccountNumber),
+                accountNumberHash: this.hashAccountNumber(
+                  normalizedAccountNumber,
+                ),
                 suffix,
                 accountHolderName: dto.accountHolderName,
                 branchId: dto.branchId,
@@ -347,7 +348,9 @@ export class PaymentAccountService {
     // Compute all derived values before writing so a bad account number
     // cannot leave a partially updated set of accounts behind.
     const updates = existingAccounts.map((current) => {
-      const existingNormalized = this.normalizeAccountInput(current.accountNumber);
+      const existingNormalized = this.normalizeAccountInput(
+        current.accountNumber,
+      );
       const nextNormalized = accountNumberChanged
         ? this.validateAccountNumber(nextProvider, dto.accountNumber, {
             required: false,
@@ -395,13 +398,13 @@ export class PaymentAccountService {
         id: current.id,
         data: {
           ...dto,
-          ...(accountNumberChanged ? { accountNumber: validatedEffective } : {}),
+          ...(accountNumberChanged
+            ? { accountNumber: validatedEffective }
+            : {}),
           // Stage 1: keep the hash in sync when the account number changes.
           ...(accountNumberChanged
             ? {
-                accountNumberHash: this.hashAccountNumber(
-                  validatedEffective,
-                ),
+                accountNumberHash: this.hashAccountNumber(validatedEffective),
               }
             : {}),
           // Leave a stored suffix untouched for unrelated edits; recompute it

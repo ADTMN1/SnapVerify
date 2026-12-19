@@ -8,7 +8,7 @@ describe('PaymentQrService', () => {
     service = new PaymentQrService();
   });
 
-  it.each(Object.values(PaymentProvider))(
+  it.each([PaymentProvider.CBE, PaymentProvider.TELEBIRR])(
     'does not fabricate a bank payment QR for %s',
     (provider) => {
       const result = service.generate({
@@ -30,6 +30,22 @@ describe('PaymentQrService', () => {
       // No verified bank payment payload is produced (qrUrl/payload must stay null).
       expect(result.payload).toBeNull();
       expect(JSON.stringify(result.payload)).not.toContain('/qr/v1/');
+    },
+  );
+
+  it.each([PaymentProvider.DASHEN, PaymentProvider.ABYSSINIA, PaymentProvider.CBEBIRR, PaymentProvider.M_PESA])(
+    'returns NO_VERIFIED_FORMAT for unsupported provider %s without fabricating a QR', (provider) => {
+      const result = service.generate({
+        provider,
+        accountNumber: '1000516323381',
+        accountHolderName: 'Test Business',
+        suffix: '16323381',
+      });
+
+      expect(result.supported).toBe(false);
+      expect(result.payload).toBeNull();
+      expect(result.format).toBe('UNSUPPORTED');
+      expect(result.reasonCode).toBe('NO_VERIFIED_FORMAT');
     },
   );
 });

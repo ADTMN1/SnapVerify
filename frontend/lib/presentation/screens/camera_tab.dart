@@ -157,18 +157,13 @@ class _CameraTabState extends ConsumerState<CameraTab> {
       debugPrint(
         '[CameraTab] OCR complete in ${sw.elapsedMilliseconds}ms. Text length: ${ocrText.length}',
       );
-      if (ocrText.isNotEmpty) {
-        // Sanitized diagnostics: digit runs of 4+ are masked so payer names,
-        // account/phone numbers and full references never reach the logs.
-        debugPrint(
-          '[CameraTab] OCR Text (sanitized): '
-          '${ocrText.replaceAll('\n', ' | ').replaceAll(RegExp(r'\d{4,}'), '####')}',
-        );
-      }
 
       final transaction = OcrParser.extractTransaction(recognizedText);
       debugPrint(
-        '[CameraTab] Extracted transaction at ${sw.elapsedMilliseconds}ms: ref=${OcrParser.maskReference(transaction?.referenceId)}, suffix=${transaction?.suffix == null ? null : 'present'}, amount=${transaction?.amount}, provider=${transaction?.provider}',
+        '[CameraTab] OCR extraction at ${sw.elapsedMilliseconds}ms: '
+        'reference=${OcrParser.maskReference(transaction?.referenceId)} '
+        'referenceLength=${transaction?.referenceId.length ?? 0} '
+        'found=${transaction != null}',
       );
 
       if (!mounted) return;
@@ -183,6 +178,11 @@ class _CameraTabState extends ConsumerState<CameraTab> {
           if (selected == null) return; // user cancelled
         }
         if (!mounted) return;
+        debugPrint(
+          '[CameraTab] Passing OCR reference to PaymentProvider: '
+          'reference=${OcrParser.maskReference(transaction.referenceId)} '
+          'referenceLength=${transaction.referenceId.length}',
+        );
         ref.read(paymentProvider.notifier).reset();
         ref
             .read(paymentProvider.notifier)
@@ -245,7 +245,13 @@ class _CameraTabState extends ConsumerState<CameraTab> {
                 ),
               ),
               const SizedBox(height: AppTokens.space2xl),
-              Text('Select Payment Provider', style: AppText.authTitle),
+              Center(
+                child: Text(
+                  'Select Payment Provider',
+                  textAlign: TextAlign.center,
+                  style: AppText.authTitle,
+                ),
+              ),
               const SizedBox(height: AppTokens.titleLanguageGap),
               Text(
                 'We could not confidently detect the provider from this receipt. '
@@ -702,10 +708,10 @@ VerifyResultPresentation resolveVerifyResultPresentation(PaymentState state) {
       case VerificationStatus.providerDuplicate:
         statusColor = AppTokens.warning;
         statusIcon = Icons.warning_amber_rounded;
-        statusTitle = 'Provider Duplicate';
+        statusTitle = 'Already paid before';
         statusSubtitle = result.message.isNotEmpty
             ? result.message
-            : 'The provider recognizes this receipt, but no matching payment record exists for your business.';
+            : 'Already paid before.';
         break;
       case VerificationStatus.identityMismatch:
         statusColor = AppTokens.error;

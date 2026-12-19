@@ -62,7 +62,10 @@ class PaymentRemoteDatasource {
   }) async {
     final uri = Uri.parse('${AppConstants.baseUrl}/payments/verify-image');
 
-    debugPrint('[PaymentDS] verifyByImage → $uri');
+    debugPrint(
+      '[PaymentDS] POST /payments/verify-image '
+      'ocrChars=${ocrText?.length ?? 0}',
+    );
 
     // Compress first
     final compressed = await _compress(imageBytes);
@@ -121,8 +124,9 @@ class PaymentRemoteDatasource {
   }) async {
     final uri = Uri.parse('${AppConstants.baseUrl}/payments/verify');
     debugPrint(
-      '[PaymentDS] verifyByReference → $uri '
-      'ref=${OcrParser.maskReference(referenceNumber)}'
+      '[PaymentDS] POST /payments/verify '
+      'reference=${OcrParser.maskReference(referenceNumber)} '
+      'referenceLength=${referenceNumber.length}'
       '${provider != null ? ' provider=$provider' : ''}',
     );
 

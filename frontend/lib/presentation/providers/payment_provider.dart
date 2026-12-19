@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import '../../data/datasources/payment_remote_datasource.dart';
+import '../../core/utils/ocr_parser.dart';
 import '../../domain/entities/verification_result.dart';
 import 'auth_provider.dart';
 import 'notifications_provider.dart';
@@ -118,7 +119,9 @@ class PaymentNotifier extends StateNotifier<PaymentState> {
   Future<void> verifyImage(Uint8List imageBytes, {String? ocrText}) async {
     final token = await _freshToken();
     debugPrint(
-      '[PaymentProvider] verifyImage token=${token != null ? "present" : "MISSING"}',
+      '[PaymentProvider] verifyImage endpoint=/payments/verify-image '
+      'ocrChars=${ocrText?.length ?? 0} '
+      'token=${token != null ? "present" : "MISSING"}',
     );
 
     if (token == null) {
@@ -131,7 +134,8 @@ class PaymentNotifier extends StateNotifier<PaymentState> {
 
     state = state.copyWith(status: PaymentVerifyStatus.loading);
     debugPrint(
-      '[PaymentProvider] verifyImage → calling datasource (${imageBytes.length} bytes)',
+      '[PaymentProvider] verifyImage → datasource '
+      'endpoint=/payments/verify-image (${imageBytes.length} image bytes)',
     );
 
     try {
@@ -186,7 +190,11 @@ class PaymentNotifier extends StateNotifier<PaymentState> {
   }) async {
     final token = await _freshToken();
     debugPrint(
-      '[PaymentProvider] verifyReference provider=$provider hasSuffix=${suffix != null && suffix.isNotEmpty} token=${token != null ? "present" : "MISSING"}',
+      '[PaymentProvider] verifyReference endpoint=/payments/verify '
+      'reference=${OcrParser.maskReference(referenceNumber)} '
+      'referenceLength=${referenceNumber.length} provider=$provider '
+      'hasSuffix=${suffix != null && suffix.isNotEmpty} '
+      'token=${token != null ? "present" : "MISSING"}',
     );
 
     if (token == null) {

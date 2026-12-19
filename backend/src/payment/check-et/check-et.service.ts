@@ -19,6 +19,7 @@ import * as FormData from 'form-data';
 const fetch = require('node-fetch') as typeof import('node-fetch').default;
 import {
   CheckEtError,
+  CheckEtErrorBody,
   classifyCheckEtNetworkFailure,
   classifyCheckEtResponse,
 } from './check-et-error';
@@ -75,6 +76,16 @@ export function resolveCheckEtTimeoutMs(raw: unknown): number {
     CHECK_ET_TIMEOUT_MAX_MS,
     Math.max(CHECK_ET_TIMEOUT_MIN_MS, Math.trunc(n)),
   );
+}
+
+export function redactCheckEtDiagnosticText(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const cleaned = value
+    .replace(/\s+/g, ' ')
+    .replace(/[A-Z]{2,4}\d{3,}/gi, 'REF####')
+    .replace(/\d{4,}/g, '####')
+    .trim();
+  return cleaned.length > 200 ? `${cleaned.slice(0, 200)}…` : cleaned;
 }
 
 export function checkEtBackoffDelayMs(
@@ -137,53 +148,38 @@ export function _validateFileSignature(
   return `Unsupported receipt file type: ${contentType}.`;
 }
 
-/** Official bank codes from https://docs.check.et (List Banks). */
-export type CheckEtBank =
-  | 'cbe'
-  | 'telebirr'
-  | 'dashen'
-  | 'awash'
-  | 'boa'
-  | 'zemen'
-  | 'cbebirr'
-  | 'mpesa'
-  | 'sinqee'
-  | 'amhara';
+/** Official bank codes from https://docs.check.et (List Banks) — only CBE and Telebirr are supported. */
+export type CheckEtBank = 'cbe' | 'telebirr';
 
 /**
  * Map SnapVerify's internal PaymentProvider enum (bank the merchant registered)
  * to the Check.et bank code.
  *
- * Per docs, CBE and BOA REQUIRE account_number (the receiving account);
- * CBE Birr needs the PAYER's phone, which SnapVerify never stores —
- * accountNumber is deliberately NOT forwarded for cbebirr.
+ * Only CBE and Telebirr are supported providers. All other Prisma enum
+ * values (DASHEN, ABYSSINIA, CBEBIRR, M_PESA) remain in the schema for
+ * historical data compatibility but are not mapped here — any attempt to use
+ * them throws UpstreamVerificationUnavailableError.
+ *
+ * Per docs, CBE requires account_number (the receiving account);
+ * Telebirr does not require account_number.
  */
-export const SNAP_TO_CHECK_ET_BANK: Record<PaymentProvider, CheckEtBank> = {
+export const SNAP_TO_CHECK_ET_BANK: Partial<
+  Record<PaymentProvider, CheckEtBank>
+> = {
   CBE: 'cbe',
   TELEBIRR: 'telebirr',
-  DASHEN: 'dashen',
-  ABYSSINIA: 'boa',
-  CBEBIRR: 'cbebirr',
-  M_PESA: 'mpesa',
 };
 
-const CHECK_ET_TO_SNAP_BANK: Record<CheckEtBank, PaymentProvider | null> = {
+const CHECK_ET_TO_SNAP_BANK: Partial<
+  Record<CheckEtBank, PaymentProvider | null>
+> = {
   cbe: PaymentProvider.CBE,
   telebirr: PaymentProvider.TELEBIRR,
-  dashen: PaymentProvider.DASHEN,
-  awash: null, // not yet in SnapVerify's PaymentProvider enum
-  boa: PaymentProvider.ABYSSINIA,
-  zemen: null,
-  cbebirr: PaymentProvider.CBEBIRR,
-  mpesa: PaymentProvider.M_PESA,
-  sinqee: null,
-  amhara: null,
 };
 
 /** Banks whose verify calls REQUIRE the receiving account_number. */
 const BANKS_REQUIRING_ACCOUNT_NUMBER: ReadonlySet<CheckEtBank> = new Set([
   'cbe',
-  'boa',
 ]);
 
 /**
@@ -220,10 +216,24 @@ export function isStrictCheckEtSuccess(
 }
 
 /** Raw (unmodified) Check.et VerifyResponse body. */
+export type CheckEtReceiverCheck = 'match' | 'mismatch' | 'unknown';
+
 export interface CheckEtRawResponse {
   success: boolean;
   exists: boolean;
   duplicate: boolean;
+  /** Stable machine-readable outcome (e.g. `verified`, `receiver_mismatch`). */
+  code?: string | null;
+  /**
+   * Per-check outcomes returned whenever the bank found the payment.
+   * `receiver` is authoritative when `require_receiver_match` was sent.
+   */
+  checks?: {
+    status?: string;
+    receiver?: string;
+    amount?: string | null;
+    age_minutes?: number | null;
+  } | null;
   message?: string | null;
   data?: {
     bank?: string;
@@ -245,6 +255,20 @@ export interface CheckEtRawResponse {
   } | null;
   existing_verification_id?: number;
   verified_at?: string;
+}
+
+/**
+ * Extract `checks.receiver` from a raw Check.et response, accepting only the
+ * documented enum values. Anything else (missing, malformed, or a provider
+ * bug) yields null so callers fail closed rather than infer a match.
+ */
+export function parseReceiverCheck(
+  raw: CheckEtRawResponse | null | undefined,
+): CheckEtReceiverCheck | null {
+  const value = raw?.checks?.receiver;
+  return value === 'match' || value === 'mismatch' || value === 'unknown'
+    ? value
+    : null;
 }
 
 /**
@@ -275,6 +299,17 @@ export interface NormalizedVerification {
   payerAccount: string | null;
   receiver: string | null;
   receiverAccount: string | null;
+  /**
+   * Parsed `checks.receiver` from the provider response, or null when the
+   * provider did not report it (or reported an unrecognised value).
+   */
+  receiverCheck?: CheckEtReceiverCheck | null;
+  /**
+   * True only when this request sent `require_receiver_match` and the receiving
+   * account number, so `receiverCheck` is an authoritative provider verdict
+   * rather than incidental diagnostic data.
+   */
+  receiverMatchEnforced?: boolean;
   verificationMethod: string | null;
   /** Complete, unmodified provider response for audit (rawData persistence). */
   raw: CheckEtRawResponse;
@@ -286,6 +321,7 @@ export class CheckEtService {
   private readonly apiKey: string;
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
+  private readonly diagnostics: boolean;
 
   constructor(config: ConfigService) {
     this.apiKey = config.get<string>('CHECK_ET_API_KEY', '');
@@ -295,13 +331,20 @@ export class CheckEtService {
     this.timeoutMs = resolveCheckEtTimeoutMs(
       config.get<string | number>('CHECK_ET_TIMEOUT_MS'),
     );
+    const diagnosticsFlag = config.get<string | boolean>(
+      'CHECK_ET_DIAGNOSTICS',
+    );
+    this.diagnostics =
+      diagnosticsFlag === true ||
+      (typeof diagnosticsFlag === 'string' &&
+        diagnosticsFlag.toLowerCase() === 'true');
     if (!this.apiKey) {
       this.logger.warn(
         'CHECK_ET_API_KEY is empty — payment verification calls will fail until the key is configured.',
       );
     }
     this.logger.log(
-      `=== CheckEtService ready === apiBase: ${this._apiBase()} timeoutMs=${this.timeoutMs} maxAttempts=${CHECK_ET_MAX_ATTEMPTS}`,
+      `=== CheckEtService ready === apiBase: ${this._apiBase()} timeoutMs=${this.timeoutMs} maxAttempts=${CHECK_ET_MAX_ATTEMPTS} diagnostics=${this.diagnostics ? 'on' : 'off'}`,
     );
   }
 
@@ -343,16 +386,42 @@ export class CheckEtService {
     if (accountNumber && BANKS_REQUIRING_ACCOUNT_NUMBER.has(checkBank)) {
       body.account_number = accountNumber;
     }
+    // Enforce the receiving-account check only when we also send the account
+    // number, so the provider's `checks.receiver` verdict is authoritative.
+    const enforceReceiverMatch = checkBank === 'cbe' && !!accountNumber;
+    if (enforceReceiverMatch) body.require_receiver_match = true;
 
     // Sanitized diagnostics: bank code + reference style/length only.
     this.logger.log(
-      `[CheckEt] verifyReference bank=${checkBank} refStyle=${(transactionNumber ?? '').slice(0, 2)} refLen=${(transactionNumber ?? '').length} accountNumberSent=${!!body.account_number}`,
+      `[CheckEt] verifyReference bank=${checkBank} refStyle=${(transactionNumber ?? '').slice(0, 2)} refLen=${(transactionNumber ?? '').length} accountNumberSent=${!!body.account_number} requireMatch=${enforceReceiverMatch}`,
     );
 
-    return this._postJson('/verify', body, deadlineMs);
+    return this._postJson('/verify', body, deadlineMs).then((result) =>
+      this._withReceiverMatchCheck(
+        result,
+        enforceReceiverMatch,
+      ),
+    );
   }
 
-  /** Verify by receipt share-URL (bank + reference auto-extracted). */
+  /**
+   * Enrich a verified Check.et answer with the authoritative receiver verdict
+   * when this request sent `require_receiver_match` plus the receiving account
+   * number. For every other request the fields stay inert and the legacy
+   * masked/complete-account rules continue to apply.
+   */
+  private _withReceiverMatchCheck(
+    result: NormalizedVerification,
+    enforced: boolean,
+  ): NormalizedVerification {
+    if (!enforced) return result;
+    return {
+      ...result,
+      receiverMatchEnforced: true,
+      receiverCheck: parseReceiverCheck(result.raw),
+    };
+  }
+
   async verifyReceiptUrl(
     receiptUrl: string,
     deadlineMs?: number,
@@ -444,8 +513,15 @@ export class CheckEtService {
     if (params.bankHint) form.append('bank', params.bankHint);
     if (params.accountNumber)
       form.append('account_number', params.accountNumber);
+    // Per official docs: in multipart requests send `1`/`0`. Enforce the
+    // receiving-account check only when we also send the account number, so
+    // the provider's `checks.receiver` verdict is authoritative for CBE.
+    const enforceReceiverMatch =
+      params.bankHint === 'cbe' && !!params.accountNumber;
+    if (enforceReceiverMatch) form.append('require_receiver_match', '1');
 
-    return this._postForm('/verify', form, deadlineMs);
+    const result = await this._postForm('/verify', form, deadlineMs);
+    return this._withReceiverMatchCheck(result, enforceReceiverMatch);
   }
 
   /**
@@ -540,7 +616,11 @@ export class CheckEtService {
       }
       const attemptStartedAt = Date.now();
       try {
-        const result = await this._requestOnce(doFetch, attempt, attemptTimeoutMs);
+        const result = await this._requestOnce(
+          doFetch,
+          attempt,
+          attemptTimeoutMs,
+        );
         this.logger.log(
           `[CheckEt] request ok attempt=${attempt}/${CHECK_ET_MAX_ATTEMPTS} attemptMs=${Date.now() - attemptStartedAt} totalMs=${Date.now() - startedAt}`,
         );
@@ -571,6 +651,39 @@ export class CheckEtService {
       }
     }
     throw lastError!;
+  }
+
+  private _logProviderDiagnostics(
+    httpStatus: number,
+    res: unknown,
+    rawText: string,
+    body: unknown,
+    attempt: number,
+  ): void {
+    if (!this.diagnostics) return;
+    const response =
+      res && typeof res === 'object'
+        ? (res as {
+            headers?: {
+              get?: (name: string) => string | null | undefined;
+            } | null;
+            statusText?: string;
+          })
+        : {};
+    const headers = response.headers;
+    const header = (name: string): string | null =>
+      typeof headers?.get === 'function' ? (headers.get(name) ?? null) : null;
+    const errorBody =
+      body && typeof body === 'object' ? (body as CheckEtErrorBody) : null;
+    const providerMessage =
+      redactCheckEtDiagnosticText(errorBody?.message) ?? 'n/a';
+    const errorFieldCount =
+      errorBody?.errors && typeof errorBody.errors === 'object'
+        ? Object.keys(errorBody.errors).length
+        : 0;
+    this.logger.warn(
+      `[CheckEt][DIAG] attempt=${attempt}/${CHECK_ET_MAX_ATTEMPTS} http=${httpStatus} status=${redactCheckEtDiagnosticText(response.statusText) ?? 'n/a'} contentType=${redactCheckEtDiagnosticText(header('content-type')) ?? 'n/a'} bytes=${rawText.length} retryAfter=${redactCheckEtDiagnosticText(header('retry-after')) ?? 'n/a'} providerRequestId=${redactCheckEtDiagnosticText(header('x-request-id')) ?? 'n/a'} cfRay=${redactCheckEtDiagnosticText(header('cf-ray')) ?? 'n/a'} server=${redactCheckEtDiagnosticText(header('server')) ?? 'n/a'} providerMessage="${providerMessage}" errorFields=${errorFieldCount}`,
+    );
   }
 
   private async _requestOnce(
@@ -608,6 +721,7 @@ export class CheckEtService {
       this.logger.warn(
         `[CheckEt] non-JSON response from check.et (HTTP ${httpStatus}, ${rawText.length} bytes)`,
       );
+      this._logProviderDiagnostics(httpStatus, res, rawText, null, attempt);
       throw new CheckEtError(
         ProviderErrorType.SERVER_ERROR,
         httpStatus,
@@ -640,6 +754,7 @@ export class CheckEtService {
       if (classified) {
         // Retryable/infra/config failures propagate as typed errors so the
         // caller fails closed — these must NEVER persist a payment verdict.
+        this._logProviderDiagnostics(httpStatus, res, rawText, json, attempt);
         throw classified;
       }
       // 404 with a VerifyResponse envelope: authoritative negative answer.
@@ -684,6 +799,8 @@ export class CheckEtService {
       payerAccount: receipt?.payer_account ?? null,
       receiver: receipt?.receiver_name ?? null,
       receiverAccount: receipt?.receiver_account ?? null,
+      receiverCheck: parseReceiverCheck(raw),
+      receiverMatchEnforced: false,
       verificationMethod: raw?.data?.verification_method ?? null,
       raw,
     };

@@ -75,19 +75,11 @@ export const NAV_ITEMS: NavItem[] = [
 export const PROVIDER_LABELS: Record<PaymentProvider, string> = {
   CBE:       'CBE',
   TELEBIRR:  'Telebirr',
-  DASHEN:    'Dashen',
-  ABYSSINIA: 'Abyssinia',
-  CBEBIRR:   'CBE Birr',
-  M_PESA:    'M-Pesa',
 };
 
 export const PROVIDER_COLORS: Record<PaymentProvider, string> = {
   CBE:       '#0ea5e9',
   TELEBIRR:  '#a78bfa',
-  DASHEN:    '#f59e0b',
-  ABYSSINIA: '#10b981',
-  CBEBIRR:   '#38bdf8',
-  M_PESA:    '#ef4444',
 };
 
 // ── Status display ────────────────────────────────────────────────────────────

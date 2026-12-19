@@ -98,6 +98,8 @@ class VerifiedIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final innerPadding = size * 0.14;
+    final innerSize = size - innerPadding * 2;
     return Container(
       width: size,
       height: size,
@@ -105,9 +107,12 @@ class VerifiedIcon extends StatelessWidget {
         color: AppTokens.obsidian950,
         borderRadius: BorderRadius.circular(AppTokens.radiusLogo),
       ),
-      child: CustomPaint(
-        size: Size(size, size),
-        painter: VerifiedIconPainter(color: color),
+      child: Padding(
+        padding: EdgeInsets.all(innerPadding),
+        child: CustomPaint(
+          size: Size(innerSize, innerSize),
+          painter: VerifiedIconPainter(color: color),
+        ),
       ),
     );
   }

@@ -10,7 +10,7 @@ interface OcrResult {
   amount: number;
   senderName: string;
   receiverName: string;
-  provider: 'CBE' | 'TELEBIRR' | 'DASHEN' | 'ABYSSINIA' | 'CBEBIRR' | 'M_PESA';
+  provider: 'CBE' | 'TELEBIRR';
   confidence?: number;
   status: 'VERIFIED' | 'REJECTED' | 'FAILED' | 'PENDING';
   reason?: string;

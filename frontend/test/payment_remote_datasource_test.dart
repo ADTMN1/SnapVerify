@@ -36,7 +36,7 @@ void main() {
         ds.verifyByReference(
           accessToken: 't',
           referenceNumber: 'FT1',
-          provider: 'CBEBIRR',
+          provider: 'TELEBIRR',
         ),
         throwsA(
           isA<Exception>().having(
@@ -108,12 +108,55 @@ void main() {
       await ds.verifyByReference(
         accessToken: 't',
         referenceNumber: 'FT1',
-        provider: 'CBEBIRR',
+        provider: 'TELEBIRR',
       );
 
       expect(captured, isNotNull);
       final body = jsonDecode((captured! as http.Request).body);
-      expect(body['provider'], 'CBEBIRR');
+      expect(body['provider'], 'TELEBIRR');
+    });
+
+    test('sends the complete alphanumeric reference unchanged', () async {
+      http.BaseRequest? captured;
+      final ds = PaymentRemoteDatasource(
+        client: MockClient((request) async {
+          captured = request;
+          return _json(200, _okBody());
+        }),
+      );
+
+      await ds.verifyByReference(
+        accessToken: 't',
+        referenceNumber: 'FT26354X21ZZ',
+        provider: 'CBE',
+      );
+
+      expect(captured, isA<http.Request>());
+      final request = captured! as http.Request;
+      expect(request.url.path, endsWith('/payments/verify'));
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      expect(body['referenceNumber'], 'FT26354X21ZZ');
+    });
+
+    test('preserves a manually entered numeric reference unchanged', () async {
+      http.BaseRequest? captured;
+      final ds = PaymentRemoteDatasource(
+        client: MockClient((request) async {
+          captured = request;
+          return _json(200, _okBody());
+        }),
+      );
+
+      await ds.verifyByReference(
+        accessToken: 't',
+        referenceNumber: '25111573829174',
+        provider: 'TELEBIRR',
+      );
+
+      expect(captured, isA<http.Request>());
+      final request = captured! as http.Request;
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      expect(body['referenceNumber'], '25111573829174');
     });
   });
 }
